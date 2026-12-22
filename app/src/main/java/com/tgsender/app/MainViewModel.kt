@@ -1,0 +1,675 @@
+package com.tgsender.app
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = app.getSharedPreferences("tg_sender_prefs", Context.MODE_PRIVATE)
+
+    // ------------------------------------------------------------- Pengaturan
+
+    var token by mutableStateOf(prefs.getString(KEY_TOKEN, "") ?: "")
+        private set
+    var chatId by mutableStateOf(prefs.getString(KEY_CHAT_ID, "") ?: "")
+        private set
+
+    sealed interface TestState {
+        data object Idle : TestState
+        data object Loading : TestState
+        data class Success(val text: String) : TestState
+        data class Error(val text: String) : TestState
+    }
+
+    var testState by mutableStateOf<TestState>(TestState.Idle)
+        private set
+    var detectedChats by mutableStateOf<List<Pair<String, String>>>(emptyList())
+        private set
+
+    data class DetectInfo(val text: String, val isError: Boolean)
+
+    var detectInfo by mutableStateOf<DetectInfo?>(null)
+        private set
+    var isDetecting by mutableStateOf(false)
+        private set
+
+    fun updateToken(value: String) {
+        val v = value.trim()
+        if (v == token) return
+        token = v
+        prefs.edit().putString(KEY_TOKEN, v).apply()
+        testState = TestState.Idle
+        detectInfo = null
+        detectedChats = emptyList()
+        if (pollingEnabled) {
+            // Token berubah: hentikan polling agar koneksi berikutnya memakai token baru.
+            stopPolling()
+            addLog(LogLevel.WARN, "Terima pesan dinonaktifkan karena token diubah.")
+        }
+    }
+
+    fun updateChatId(value: String) {
+        val v = value.trim()
+        if (v == chatId) return
+        chatId = v
+        prefs.edit().putString(KEY_CHAT_ID, v).apply()
+    }
+
+    fun testConnection() {
+        val t = token.trim()
+        if (t.isEmpty()) {
+            testState = TestState.Error("Token masih kosong.")
+            return
+        }
+        testState = TestState.Loading
+        viewModelScope.launch {
+            val api = TelegramApi(t)
+            try {
+                when (val r = withRateLimit(logRetry = false) { api.getMe() }) {
+                    is TgResult.Ok -> {
+                        val name = r.value.firstName.orEmpty()
+                        val uname = r.value.username?.let { " (@$it)" }.orEmpty()
+                        testState = TestState.Success("Bot terhubung: ${name.ifBlank { "Tanpa nama" }}$uname")
+                    }
+                    is TgResult.Err -> testState = TestState.Error(errorText(r))
+                }
+            } finally {
+                api.close()
+            }
+        }
+    }
+
+    fun detectChatIds() {
+        val t = token.trim()
+        if (t.isEmpty()) {
+            detectInfo = DetectInfo("Token masih kosong.", isError = true)
+            addLog(LogLevel.ERROR, "Isi token dulu sebelum mendeteksi Chat ID.")
+            return
+        }
+        if (isDetecting) return
+        isDetecting = true
+        detectInfo = null
+
+        val wasPolling = pollingEnabled
+        if (wasPolling) pausePolling()
+
+        viewModelScope.launch {
+            val api = TelegramApi(t)
+            try {
+                when (val r = withRateLimit(logRetry = false) { api.getRecentChats() }) {
+                    is TgResult.Ok -> {
+                        detectedChats = r.value
+                        if (r.value.isEmpty()) {
+                            val msg = "Belum ada pesan masuk ke bot. Kirim pesan ke bot kamu dari Telegram dulu, lalu tekan Deteksi lagi."
+                            detectInfo = DetectInfo(msg, isError = true)
+                            addLog(LogLevel.WARN, msg)
+                        } else {
+                            val msg = "Ditemukan ${r.value.size} chat. Pilih \"Pakai\" pada chat yang diinginkan."
+                            detectInfo = DetectInfo(msg, isError = false)
+                            addLog(LogLevel.OK, msg)
+                        }
+                    }
+                    is TgResult.Err -> {
+                        val msg = "Deteksi gagal: ${errorText(r)}"
+                        detectInfo = DetectInfo(msg, isError = true)
+                        addLog(LogLevel.ERROR, msg)
+                    }
+                }
+            } finally {
+                api.close()
+                isDetecting = false
+                if (wasPolling && pollingEnabled) startPolling()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- Layar Kirim
+
+    var message by mutableStateOf("")
+    val images = mutableStateListOf<PickedImage>()
+    var countText by mutableStateOf("1")
+        private set
+    var delayText by mutableStateOf("2")
+        private set
+
+    var isSending by mutableStateOf(false)
+        private set
+    var progressDone by mutableStateOf(0)
+        private set
+    var progressTotal by mutableStateOf(0)
+        private set
+    var progressFailed by mutableStateOf(0)
+        private set
+    var formError by mutableStateOf<String?>(null)
+        private set
+
+    val logs = mutableStateListOf<LogEntry>()
+    private var logSeq = 0L
+    private var sendJob: Job? = null
+
+    fun setCountText(value: String) {
+        countText = value.filter { it.isDigit() }.take(3)
+    }
+
+    fun setDelayText(value: String) {
+        delayText = value
+            .replace(',', '.')
+            .filter { it.isDigit() || it == '.' }
+            .take(6)
+    }
+
+    fun addImages(uris: List<Uri>) {
+        val ctx = getApplication<Application>()
+        var skipped = 0
+        for (uri in uris) {
+            if (images.size >= MAX_IMAGES) {
+                skipped++
+                continue
+            }
+            if (images.any { it.uri == uri }) continue
+            val name = ImageUtils.queryName(ctx, uri)
+            val mime = ImageUtils.resolveMime(ctx, uri, name)
+            images.add(PickedImage(uri, name, mime))
+        }
+        if (skipped > 0) {
+            addLog(LogLevel.WARN, "Maksimal $MAX_IMAGES gambar. $skipped gambar diabaikan.")
+        }
+    }
+
+    fun removeImage(uri: Uri) {
+        images.removeAll { it.uri == uri }
+    }
+
+    fun addLog(level: LogLevel, text: String) {
+        logs.add(LogEntry(logSeq++, System.currentTimeMillis(), level, text))
+        while (logs.size > MAX_LOGS) logs.removeAt(0)
+    }
+
+    fun clearLogs() {
+        if (!isSending) logs.clear()
+    }
+
+    private fun failForm(msg: String): Boolean {
+        formError = msg
+        addLog(LogLevel.ERROR, msg)
+        return false
+    }
+
+    fun startSending() {
+        if (isSending) return
+
+        val t = token.trim()
+        val chat = chatId.trim()
+        if (t.isEmpty() || chat.isEmpty()) {
+            failForm("Token dan Chat ID wajib diisi. Buka tab Pengaturan.")
+            return
+        }
+
+        val text = message.trim()
+        val picked = images.toList()
+        if (text.isEmpty() && picked.isEmpty()) {
+            failForm("Isi pesan atau pilih minimal satu gambar.")
+            return
+        }
+
+        val count = countText.toIntOrNull()
+        if (count == null || count < 1 || count > 999) {
+            failForm("Jumlah kirim harus antara 1 dan 999.")
+            return
+        }
+
+        val delaySec = delayText.toDoubleOrNull()
+        if (delaySec == null || delaySec < 1.0) {
+            failForm("Jeda minimal 1 detik (batas aman Telegram).")
+            return
+        }
+        if (delaySec > 3600.0) {
+            failForm("Jeda maksimal 3600 detik.")
+            return
+        }
+
+        if (picked.isEmpty() && text.length > 4096) {
+            failForm("Pesan teks maksimal 4096 karakter (sekarang ${text.length}).")
+            return
+        }
+
+        formError = null
+        val totalSteps = count * if (picked.isNotEmpty()) picked.size else 1
+        isSending = true
+        progressDone = 0
+        progressFailed = 0
+        progressTotal = totalSteps
+        addLog(
+            LogLevel.INFO,
+            buildString {
+                append("Mulai: $count putaran, jeda ${Format.seconds(delaySec)} dtk")
+                if (picked.isNotEmpty()) {
+                    append(", ${picked.size} gambar, caption ${if (text.isEmpty()) "kosong" else "aktif"}")
+                }
+            }
+        )
+
+        sendJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val api = TelegramApi(t)
+            var okCount = 0
+            var failCount = 0
+            var haltedByError = false
+
+            fun bumpDone() {
+                progressDone = okCount + failCount
+            }
+
+            try {
+                if (picked.isNotEmpty()) {
+                    // Siapkan gambar sekali di awal (IO thread) agar tidak diulang tiap putaran.
+                    val prepared = ArrayList<PreparedPhoto>()
+                    for (img in picked) {
+                        val photo = try {
+                            withContext(Dispatchers.IO) { ImageUtils.preparePhoto(ctx, img) }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Exception) {
+                            null
+                        }
+                        if (photo == null) {
+                            failCount++
+                            progressFailed = failCount
+                            bumpDone()
+                            addLog(LogLevel.ERROR, "Gagal memproses gambar \"${img.name}\". Pengiriman dibatalkan.")
+                            haltedByError = true
+                            break
+                        }
+                        prepared.add(photo)
+                    }
+
+                    if (!haltedByError) {
+                        if (text.length > 1024) {
+                            addLog(LogLevel.WARN, "Caption gambar dibatasi 1024 karakter oleh Telegram; sisanya tidak ikut terkirim.")
+                        }
+                        val caption = text.take(1024).ifEmpty { null }
+
+                        outer@ for (round in 1..count) {
+                            ensureActive()
+                            for (photo in prepared) {
+                                ensureActive()
+                                when (val res = withRateLimit { api.sendPhoto(chat, photo, caption) }) {
+                                    is TgResult.Ok -> {
+                                        okCount++
+                                        bumpDone()
+                                        addLog(LogLevel.OK, "Terkirim (putaran $round/$count): ${photo.fileName}")
+                                        val preview = if (caption != null) {
+                                            "🖼 ${photo.fileName} — ${caption.take(80)}"
+                                        } else {
+                                            "🖼 ${photo.fileName}"
+                                        }
+                                        addChatMessage(
+                                            ChatMessage(
+                                                id = newId(),
+                                                chatId = chat,
+                                                outgoing = true,
+                                                sender = "Saya",
+                                                text = preview,
+                                                time = System.currentTimeMillis(),
+                                                isImage = true
+                                            )
+                                        )
+                                    }
+                                    is TgResult.Err -> {
+                                        failCount++
+                                        progressFailed = failCount
+                                        bumpDone()
+                                        addLog(LogLevel.ERROR, "Gagal: ${errorText(res)}")
+                                        haltedByError = true
+                                        break@outer
+                                    }
+                                }
+                            }
+                            if (round < count) delay((delaySec * 1000).toLong())
+                        }
+                    }
+                } else {
+                    for (round in 1..count) {
+                        ensureActive()
+                        when (val res = withRateLimit { api.sendMessage(chat, text) }) {
+                            is TgResult.Ok -> {
+                                okCount++
+                                bumpDone()
+                                addLog(LogLevel.OK, "Terkirim (putaran $round/$count)")
+                                addChatMessage(
+                                    ChatMessage(
+                                        id = newId(),
+                                        chatId = chat,
+                                        outgoing = true,
+                                        sender = "Saya",
+                                        text = text,
+                                        time = System.currentTimeMillis()
+                                    )
+                                )
+                            }
+                            is TgResult.Err -> {
+                                failCount++
+                                progressFailed = failCount
+                                bumpDone()
+                                addLog(LogLevel.ERROR, "Gagal: ${errorText(res)}")
+                                haltedByError = true
+                                break
+                            }
+                        }
+                        if (round < count) delay((delaySec * 1000).toLong())
+                    }
+                }
+            } catch (ce: CancellationException) {
+                addLog(LogLevel.WARN, "Pengiriman dihentikan oleh pengguna.")
+                throw ce
+            } finally {
+                api.close()
+                isSending = false
+                val prefix = if (haltedByError) "Selesai (dihentikan karena error)" else "Selesai"
+                addLog(LogLevel.INFO, "$prefix: $okCount berhasil, $failCount gagal.")
+            }
+        }
+    }
+
+    fun stopSending() {
+        sendJob?.cancel()
+    }
+
+    // ------------------------------------------------------------- Layar Chat
+
+    val chatMessages = mutableStateListOf<ChatMessage>()
+    var chatInput by mutableStateOf("")
+
+    var pollingEnabled by mutableStateOf(false)
+        private set
+    var pollingError by mutableStateOf<String?>(null)
+        private set
+    private var pollJob: Job? = null
+    private var pollGeneration = 0
+
+    init {
+        loadChatHistory()
+    }
+
+    fun togglePolling(enabled: Boolean) {
+        if (enabled) startPolling() else stopPolling()
+    }
+
+    fun startPolling() {
+        if (pollJob?.isActive == true) return
+        val t = token.trim()
+        if (t.isEmpty()) {
+            pollingError = "Token belum diisi. Buka tab Pengaturan."
+            pollingEnabled = false
+            return
+        }
+        pollingEnabled = true
+        pollingError = null
+        val generation = ++pollGeneration
+
+        pollJob = viewModelScope.launch {
+            val api = TelegramApi(t)
+            var offset = prefs.getLong(KEY_UPDATE_OFFSET, 0L)
+            var lastLoggedError: String? = null
+            try {
+                while (isActive) {
+                    when (val res = api.getUpdates(offset, timeoutSec = 20)) {
+                        is TgResult.Ok -> {
+                            pollingError = null
+                            lastLoggedError = null
+                            if (res.value.isNotEmpty()) {
+                                val incoming = ArrayList<ChatMessage>(res.value.size)
+                                for (u in res.value) {
+                                    offset = maxOf(offset, u.updateId + 1)
+                                    incoming.add(
+                                        ChatMessage(
+                                            id = newId(),
+                                            chatId = u.chatId,
+                                            outgoing = false,
+                                            sender = u.sender,
+                                            text = u.text,
+                                            time = u.dateMillis
+                                        )
+                                    )
+                                }
+                                addChatMessages(incoming)
+                                prefs.edit().putLong(KEY_UPDATE_OFFSET, offset).apply()
+                            }
+                        }
+                        is TgResult.Err -> {
+                            val msg = errorText(res)
+                            pollingError = msg
+                            // Error fatal: token salah / webhook aktif.
+                            if (res.code == 401 || res.code == 404 || res.code == 409) {
+                                addLog(LogLevel.ERROR, "Terima pesan gagal: $msg")
+                                if (pollGeneration == generation) pollingEnabled = false
+                                break
+                            }
+                            if (msg != lastLoggedError) {
+                                addLog(LogLevel.WARN, "Terima pesan: $msg")
+                                lastLoggedError = msg
+                            }
+                            val waitMs = if (res.code == 429) {
+                                (res.retryAfter ?: 5).coerceIn(1, 120) * 1000L
+                            } else {
+                                3000L
+                            }
+                            delay(waitMs)
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } finally {
+                api.close()
+            }
+        }
+    }
+
+    /** Hentikan sementara (mis. saat aplikasi ke background) tanpa mematikan sakelar. */
+    fun pausePolling() {
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    fun stopPolling() {
+        pollingEnabled = false
+        pausePolling()
+    }
+
+    fun sendChatMessage() {
+        val text = chatInput.trim()
+        if (text.isEmpty()) return
+        val t = token.trim()
+        val chat = chatId.trim()
+        if (t.isEmpty() || chat.isEmpty()) {
+            addLog(LogLevel.ERROR, "Isi Token dan Chat ID di tab Pengaturan dulu.")
+            return
+        }
+        if (text.length > 4096) {
+            addLog(LogLevel.ERROR, "Pesan maksimal 4096 karakter.")
+            return
+        }
+        chatInput = ""
+        viewModelScope.launch {
+            val api = TelegramApi(t)
+            try {
+                when (val res = withRateLimit { api.sendMessage(chat, text) }) {
+                    is TgResult.Ok -> {
+                        addChatMessage(
+                            ChatMessage(
+                                id = newId(),
+                                chatId = chat,
+                                outgoing = true,
+                                sender = "Saya",
+                                text = text,
+                                time = System.currentTimeMillis()
+                            )
+                        )
+                    }
+                    is TgResult.Err -> {
+                        val msg = errorText(res)
+                        addLog(LogLevel.ERROR, "Gagal kirim pesan: $msg")
+                        addChatMessage(
+                            ChatMessage(
+                                id = newId(),
+                                chatId = chat,
+                                outgoing = false,
+                                sender = "Sistem",
+                                text = "⚠️ Gagal mengirim: $msg",
+                                time = System.currentTimeMillis()
+                            )
+                        )
+                        if (chatInput.isBlank()) chatInput = text
+                    }
+                }
+            } finally {
+                api.close()
+            }
+        }
+    }
+
+    fun clearChatHistory() {
+        chatMessages.clear()
+        prefs.edit().remove(KEY_CHAT_HISTORY).apply()
+    }
+
+    // ------------------------------------------------------------- Internal
+
+    private suspend fun <T> withRateLimit(
+        logRetry: Boolean = true,
+        block: suspend () -> TgResult<T>
+    ): TgResult<T> {
+        var attempts = 0
+        while (true) {
+            val res = block()
+            if (res is TgResult.Err && res.code == 429 && attempts < 6) {
+                val wait = (res.retryAfter ?: 5).coerceIn(1, 300)
+                if (logRetry) {
+                    addLog(LogLevel.WARN, "Kena limit Telegram (429). Menunggu $wait detik...")
+                }
+                delay(wait * 1000L + 300L)
+                attempts++
+                continue
+            }
+            return res
+        }
+    }
+
+    private fun errorText(e: TgResult.Err): String {
+        val d = e.description
+        return when {
+            e.code == 401 -> "Token tidak valid (401 Unauthorized)."
+            e.code == 404 -> "Token tidak valid (404 Not Found)."
+            e.code == 409 -> "Konflik: webhook bot sedang aktif. Nonaktifkan webhook agar getUpdates bisa dipakai."
+            e.code == 429 -> "Kena rate limit Telegram. Coba lagi dalam ${e.retryAfter ?: 5} detik."
+            d.contains("chat not found", ignoreCase = true) ->
+                "Chat ID tidak ditemukan. Pastikan ID benar dan bot sudah di-start / berada di chat tersebut."
+            d.contains("bot was blocked", ignoreCase = true) -> "Bot diblokir oleh pengguna tersebut."
+            d.contains("not enough rights", ignoreCase = true) ->
+                "Bot tidak punya izin yang cukup di chat tersebut."
+            d.contains("CHAT_WRITE_FORBIDDEN", ignoreCase = true) ->
+                "Bot tidak diizinkan mengirim pesan di chat tersebut."
+            d.contains("message is too long", ignoreCase = true) -> "Pesan terlalu panjang."
+            d.contains("wrong file identifier", ignoreCase = true) ||
+                d.contains("IMAGE_PROCESS_FAILED", ignoreCase = true) ->
+                "Telegram menolak file gambar tersebut. Coba gambar lain (JPG/PNG)."
+            e.code == -1 -> d
+            else -> "$d (kode ${e.code})"
+        }
+    }
+
+    private fun addChatMessage(message: ChatMessage) {
+        addChatMessages(listOf(message))
+    }
+
+    private fun addChatMessages(newMessages: List<ChatMessage>) {
+        if (newMessages.isEmpty()) return
+        chatMessages.addAll(newMessages)
+        while (chatMessages.size > MAX_HISTORY) chatMessages.removeAt(0)
+        saveChatHistory()
+    }
+
+    private fun saveChatHistory() {
+        try {
+            val arr = JSONArray()
+            for (m in chatMessages) {
+                arr.put(
+                    JSONObject()
+                        .put("id", m.id)
+                        .put("chatId", m.chatId)
+                        .put("outgoing", m.outgoing)
+                        .put("sender", m.sender)
+                        .put("text", m.text)
+                        .put("time", m.time)
+                        .put("isImage", m.isImage)
+                )
+            }
+            prefs.edit().putString(KEY_CHAT_HISTORY, arr.toString()).apply()
+        } catch (_: Exception) {
+            // gagal menyimpan riwayat tidak boleh menghentikan aplikasi
+        }
+    }
+
+    private fun loadChatHistory() {
+        try {
+            val raw = prefs.getString(KEY_CHAT_HISTORY, null) ?: return
+            val arr = JSONArray(raw)
+            val list = ArrayList<ChatMessage>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                list.add(
+                    ChatMessage(
+                        id = o.optString("id"),
+                        chatId = o.optString("chatId"),
+                        outgoing = o.optBoolean("outgoing"),
+                        sender = o.optString("sender"),
+                        text = o.optString("text"),
+                        time = o.optLong("time"),
+                        isImage = o.optBoolean("isImage")
+                    )
+                )
+            }
+            chatMessages.addAll(list.takeLast(MAX_HISTORY))
+        } catch (_: Exception) {
+            // riwayat rusak -> mulai bersih
+        }
+    }
+
+    private fun newId(): String = UUID.randomUUID().toString()
+
+    override fun onCleared() {
+        stopSending()
+        pausePolling()
+        super.onCleared()
+    }
+
+    companion object {
+        const val MAX_IMAGES = 10
+        private const val MAX_HISTORY = 200
+        private const val MAX_LOGS = 250
+
+        private const val KEY_TOKEN = "token"
+        private const val KEY_CHAT_ID = "chat_id"
+        private const val KEY_CHAT_HISTORY = "chat_history"
+        private const val KEY_UPDATE_OFFSET = "update_offset"
+    }
+}

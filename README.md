@@ -1,6 +1,6 @@
 # TG Sender — Spam Bot Telegram & Chat (Android)
 
-Aplikasi Android native (**Kotlin + Jetpack Compose**) untuk mengirim pesan teks dan gambar berulang (spam/broadcast) lewat Bot Telegram, dilengkapi layar chat untuk menerima balasan. APK di-build otomatis lewat **GitHub Actions** — tidak perlu Android Studio.
+Aplikasi Android native (**Kotlin + Jetpack Compose**) untuk mengirim pesan teks dan gambar berulang (spam/broadcast) lewat Bot Telegram **atau lewat API feedback upload** (gambar base64 + caption HTML), dilengkapi layar chat untuk menerima balasan. APK di-build otomatis lewat **GitHub Actions** — tidak perlu Android Studio.
 
 ## Fitur
 
@@ -8,8 +8,12 @@ Aplikasi Android native (**Kotlin + Jetpack Compose**) untuk mengirim pesan teks
 - **Tes koneksi token** (`getMe`) dan **Deteksi Chat ID** otomatis dari pesan terakhir yang masuk ke bot (`getUpdates`).
 - **Kirim teks**, **kirim gambar** (hingga 10 gambar sekaligus, `sendPhoto` multipart), atau **gambar + caption**.
 - **Mode spam / kirim berulang**: jumlah putaran 1–999, jeda antar-putaran (minimal 1 detik, bisa desimal), tombol Stop, progress bar, dan log realtime berwarna.
-- **Anti rate-limit**: bila Telegram membalas `429 Too Many Requests`, aplikasi otomatis menunggu sesuai `retry_after` lalu mencoba lagi.
-- **Konversi gambar otomatis**: gambar besar (> 9 MB) atau format selain JPG/PNG/WebP (mis. HEIC) dikonversi ke JPEG agar diterima Telegram.
+- **Spam via API (tab API)**: kirim gambar (otomatis dikonversi ke JPEG) + caption HTML berulang ke endpoint feedback upload. Format body mengikuti file referensi `07_valkyrie_feedback_upload_clean.lua`:
+  - Mode **AutoFeedback**: `base64_image`, `caption`, `bot_token=<UploadKey>`.
+  - Mode **MXP Feedback**: `base64_image`, `caption`, `vip_key`, `hwid`, `brand`, `brand_token=<UploadKey>`.
+  - Endpoint default `https://mandau-xp.click/api/feedback.php`; URL endpoint, Upload Key, mode, brand, VIP key, dan HWID bisa diubah di tab **Pengaturan**. Respons dianggap sukses bila JSON memuat `"status": true`; pesan error worker (mis. `Invalid upload key`, `chat not found`, `bot is not a member`) ditampilkan di log.
+- **Anti rate-limit**: bila Telegram/API membalas `429 Too Many Requests`, aplikasi otomatis menunggu sesuai `retry_after` lalu mencoba lagi.
+- **Konversi gambar otomatis**: gambar besar (> 9 MB) atau format selain JPG/PNG/WebP (mis. HEIC) dikonversi ke JPEG agar diterima Telegram; mode API selalu mengirim JPEG.
 - **Layar Chat**: gelembung pesan keluar & masuk, penerimaan balasan via long polling `getUpdates` (bisa dinyalakan/dimatikan), riwayat 200 pesan terakhir tersimpan lokal.
 - **Tema terang/gelap** mengikuti sistem.
 
@@ -29,11 +33,12 @@ tg-sender/
 │       ├── AndroidManifest.xml
 │       ├── java/com/tgsender/app/
 │       │   ├── MainActivity.kt       # Navigation + lifecycle polling
-│       │   ├── MainViewModel.kt      # Logika kirim, spam loop, chat, polling
+│       │   ├── MainViewModel.kt      # Logika kirim, spam loop, API, chat, polling
 │       │   ├── TelegramApi.kt        # Klien Telegram Bot API (OkHttp)
-│       │   ├── ImageUtils.kt         # Kompresi/konversi gambar
+│       │   ├── FeedbackApi.kt        # Klien API feedback upload (base64_image + caption)
+│       │   ├── ImageUtils.kt         # Kompresi/konversi gambar (termasuk JPEG untuk API)
 │       │   ├── Models.kt             # Model data & format waktu
-│       │   └── ui/                   # Theme, SendScreen, ChatScreen, SettingsScreen
+│       │   └── ui/                   # Theme, SendScreen, ApiScreen, ChatScreen, SettingsScreen
 │       └── res/                      # Tema XML, ikon adaptif, string
 ├── build.gradle.kts
 ├── settings.gradle.kts
@@ -92,6 +97,13 @@ tg-sender/
 5. Buka tab **Chat**:
    - Aktifkan sakelar **Terima pesan** untuk menerima balasan via `getUpdates` (long polling). Polling otomatis berhenti saat aplikasi di background dan lanjut lagi saat dibuka.
    - Tulis pesan di kolom bawah untuk mengirim pesan tunggal. Pesan yang dikirim dari tab Kirim juga tampil di riwayat chat.
+6. Buka tab **Pengaturan → Spam via API (feedback upload)**:
+   - Isi **URL Endpoint API** (default dari file referensi: `https://mandau-xp.click/api/feedback.php`) dan **Upload Key / bot_token** (minimal 16 karakter; di file referensi berupa token hex 64 karakter).
+   - Pilih mode **AutoFeedback** (field `bot_token`) atau **MXP Feedback** (field `brand_token`, `brand`, `vip_key`, `hwid`).
+   - Buka tab **API**:
+     - Tulis **Caption (HTML)**, mis. `<b>Judul</b>` atau `<blockquote>Isi</blockquote>` (maks 1024 karakter).
+     - Tekan **Pilih** untuk memilih gambar (wajib minimal 1; otomatis dikonversi ke JPEG dan dikirim sebagai `base64_image`).
+     - Atur **Jumlah kirim** & **Jeda (detik)**, lalu tekan **Kirim via API**. Setiap putaran mengirim satu request berisi satu gambar + caption; error dari server menghentikan batch dan tampil di log.
 
 ### Kenapa "Terima pesan" bisa error 409?
 
@@ -110,9 +122,10 @@ Hasil ada di `app/build/outputs/apk/debug/` dan `app/build/outputs/apk/release/`
 
 ## Keamanan & privasi
 
-- Token **tidak di-hardcode** di dalam kode; hanya disimpan di `SharedPreferences` privat aplikasi dan hanya dikirim ke `https://api.telegram.org`.
-- `android:allowBackup="false"` sehingga data token tidak ikut backup otomatis.
-- Token tidak pernah dicetak ke log aplikasi.
+- Token **tidak di-hardcode** di dalam kode; hanya disimpan di `SharedPreferences` privat aplikasi. Bot Token & Chat ID hanya dikirim ke `https://api.telegram.org`.
+- **Upload Key** API juga tidak di-hardcode; disimpan lokal dan hanya dikirim ke URL endpoint API yang kamu isi sendiri (default `https://mandau-xp.click/api/feedback.php`).
+- `android:allowBackup="false"` sehingga data token/key tidak ikut backup otomatis.
+- Token, Chat ID, dan Upload Key tidak pernah dicetak ke log aplikasi.
 - Jangan pernah meng-commit token/chat ID ke repository GitHub.
 - Aplikasi hanya meminta izin `INTERNET`; pemilihan gambar memakai Android Photo Picker tanpa izin penyimpanan.
 

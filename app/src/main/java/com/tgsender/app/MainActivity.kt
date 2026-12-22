@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Settings
@@ -35,6 +36,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.tgsender.app.ui.ApiScreen
 import com.tgsender.app.ui.ChatScreen
 import com.tgsender.app.ui.SendScreen
 import com.tgsender.app.ui.SettingsScreen
@@ -62,6 +64,7 @@ private fun AppRoot(vm: MainViewModel) {
     val tabs = remember {
         listOf(
             TabItem("Kirim", "Spam & Kirim", Icons.Rounded.Send),
+            TabItem("API", "Spam API", Icons.Rounded.CloudUpload),
             TabItem("Chat", "Chat", Icons.Rounded.Forum),
             TabItem("Pengaturan", "Pengaturan", Icons.Rounded.Settings)
         )
@@ -118,8 +121,9 @@ private fun AppRoot(vm: MainViewModel) {
                 .padding(innerPadding)
         ) {
             when (tabIndex) {
-                0 -> SendScreen(vm = vm, onOpenSettings = { tabIndex = 2 })
-                1 -> ChatScreen(vm = vm)
+                0 -> SendScreen(vm = vm, onOpenSettings = { tabIndex = 3 })
+                1 -> ApiScreen(vm = vm, onOpenSettings = { tabIndex = 3 })
+                2 -> ChatScreen(vm = vm)
                 else -> SettingsScreen(vm = vm)
             }
         }

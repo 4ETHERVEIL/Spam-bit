@@ -326,7 +326,7 @@ private fun BatchCard(vm: MainViewModel) {
 }
 
 @Composable
-private fun LogCard(vm: MainViewModel) {
+internal fun LogCard(vm: MainViewModel) {
     val listState = rememberLazyListState()
     val lastLogId = vm.logs.lastOrNull()?.id ?: -1L
     LaunchedEffect(lastLogId) {

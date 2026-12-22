@@ -1,5 +1,6 @@
 package com.tgsender.app.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -46,11 +48,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.tgsender.app.ApiMode
+import com.tgsender.app.FeedbackApi
 import com.tgsender.app.MainViewModel
 
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     var showToken by rememberSaveable { mutableStateOf(false) }
+    var showApiKey by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -219,6 +224,110 @@ fun SettingsScreen(vm: MainViewModel) {
             }
         }
 
+        // Pengaturan API (spam via API feedback upload)
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Spam via API (feedback upload)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Kirim gambar + caption HTML berulang ke endpoint API (format dari file feedback upload: base64_image, caption, bot_token / brand_token).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = vm.apiUrl,
+                    onValueChange = vm::updateApiUrl,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("URL Endpoint API") },
+                    placeholder = { Text(FeedbackApi.DEFAULT_ENDPOINT) },
+                    singleLine = true,
+                    supportingText = { Text("Wajib diawali https://") }
+                )
+                OutlinedTextField(
+                    value = vm.apiKey,
+                    onValueChange = vm::updateApiKey,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Upload Key / bot_token") },
+                    placeholder = { Text("64 karakter hex") },
+                    singleLine = true,
+                    visualTransformation = if (showApiKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showApiKey = !showApiKey }) {
+                            Icon(
+                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (showApiKey) "Sembunyikan key" else "Tampilkan key"
+                            )
+                        }
+                    },
+                    supportingText = { Text("Minimal 16 karakter. Disimpan lokal, tidak pernah dicetak ke log.") }
+                )
+                Text(
+                    text = "Mode pengiriman",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Medium
+                )
+                ApiMode.entries.forEach { mode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.updateApiMode(mode) },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = vm.apiMode == mode,
+                            onClick = { vm.updateApiMode(mode) }
+                        )
+                        Text(
+                            text = when (mode) {
+                                ApiMode.AUTO_FEEDBACK ->
+                                    "AutoFeedback — field base64_image, caption, bot_token"
+                                ApiMode.MXP_FEEDBACK ->
+                                    "MXP Feedback — base64_image, caption, vip_key, hwid, brand, brand_token"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (vm.apiMode == ApiMode.MXP_FEEDBACK) {
+                    OutlinedTextField(
+                        value = vm.apiBrand,
+                        onValueChange = vm::updateApiBrand,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Brand") },
+                        placeholder = { Text(FeedbackApi.DEFAULT_BRAND) },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = vm.apiVipKey,
+                        onValueChange = vm::updateApiVipKey,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("VIP Key (opsional)") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = vm.apiHwid,
+                        onValueChange = vm::updateApiHwid,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("HWID (opsional)") },
+                        singleLine = true
+                    )
+                }
+            }
+        }
+
         // Catatan keamanan
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
             Row(
@@ -235,7 +344,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Token & Chat ID hanya disimpan di perangkat ini dan hanya dikirim ke api.telegram.org. Jangan pernah menaruh token di source code atau repo GitHub.",
+                    text = "Bot Token, Chat ID, dan Upload Key hanya disimpan di perangkat ini. Bot Token & Chat ID hanya dikirim ke api.telegram.org; Upload Key hanya dikirim ke URL endpoint API yang kamu isi sendiri. Jangan pernah menaruh token/key di source code atau repo GitHub.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

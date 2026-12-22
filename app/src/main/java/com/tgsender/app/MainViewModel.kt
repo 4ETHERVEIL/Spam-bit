@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 import java.util.UUID
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -71,6 +72,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (v == chatId) return
         chatId = v
         prefs.edit().putString(KEY_CHAT_ID, v).apply()
+    }
+
+    // ------------------------------------------------------- Pengaturan API
+
+    var apiUrl by mutableStateOf(
+        prefs.getString(KEY_API_URL, FeedbackApi.DEFAULT_ENDPOINT) ?: FeedbackApi.DEFAULT_ENDPOINT
+    )
+        private set
+    var apiKey by mutableStateOf(prefs.getString(KEY_API_KEY, "") ?: "")
+        private set
+    var apiMode by mutableStateOf(loadApiMode())
+        private set
+    var apiBrand by mutableStateOf(
+        prefs.getString(KEY_API_BRAND, FeedbackApi.DEFAULT_BRAND) ?: FeedbackApi.DEFAULT_BRAND
+    )
+        private set
+    var apiVipKey by mutableStateOf(prefs.getString(KEY_API_VIP_KEY, "") ?: "")
+        private set
+    var apiHwid by mutableStateOf(prefs.getString(KEY_API_HWID, "") ?: "")
+        private set
+
+    private fun loadApiMode(): ApiMode {
+        val raw = prefs.getString(KEY_API_MODE, ApiMode.AUTO_FEEDBACK.name)
+        return ApiMode.entries.firstOrNull { it.name == raw } ?: ApiMode.AUTO_FEEDBACK
+    }
+
+    fun updateApiUrl(value: String) {
+        val v = value.trim()
+        if (v == apiUrl) return
+        apiUrl = v
+        prefs.edit().putString(KEY_API_URL, v).apply()
+        apiFormError = null
+    }
+
+    fun updateApiKey(value: String) {
+        val v = value.trim()
+        if (v == apiKey) return
+        apiKey = v
+        prefs.edit().putString(KEY_API_KEY, v).apply()
+        apiFormError = null
+    }
+
+    fun updateApiMode(value: ApiMode) {
+        if (value == apiMode) return
+        apiMode = value
+        prefs.edit().putString(KEY_API_MODE, value.name).apply()
+    }
+
+    fun updateApiBrand(value: String) {
+        val v = value.trim()
+        if (v == apiBrand) return
+        apiBrand = v
+        prefs.edit().putString(KEY_API_BRAND, v).apply()
+    }
+
+    fun updateApiVipKey(value: String) {
+        val v = value.trim()
+        if (v == apiVipKey) return
+        apiVipKey = v
+        prefs.edit().putString(KEY_API_VIP_KEY, v).apply()
+    }
+
+    fun updateApiHwid(value: String) {
+        val v = value.trim()
+        if (v == apiHwid) return
+        apiHwid = v
+        prefs.edit().putString(KEY_API_HWID, v).apply()
     }
 
     fun testConnection() {
@@ -204,7 +272,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearLogs() {
-        if (!isSending) logs.clear()
+        if (!isSending && !isApiSending) logs.clear()
     }
 
     private fun failForm(msg: String): Boolean {
@@ -215,6 +283,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startSending() {
         if (isSending) return
+        if (isApiSending) {
+            failForm("Tunggu pengiriman API selesai.")
+            return
+        }
 
         val t = token.trim()
         val chat = chatId.trim()
@@ -393,6 +465,218 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         sendJob?.cancel()
     }
 
+    // ------------------------------------------------------------ Layar API
+
+    var apiCaption by mutableStateOf("")
+    val apiImages = mutableStateListOf<PickedImage>()
+
+    var isApiSending by mutableStateOf(false)
+        private set
+    var apiProgressDone by mutableStateOf(0)
+        private set
+    var apiProgressTotal by mutableStateOf(0)
+        private set
+    var apiProgressFailed by mutableStateOf(0)
+        private set
+    var apiFormError by mutableStateOf<String?>(null)
+        private set
+    private var apiSendJob: Job? = null
+
+    fun addApiImages(uris: List<Uri>) {
+        val ctx = getApplication<Application>()
+        var skipped = 0
+        for (uri in uris) {
+            if (apiImages.size >= MAX_IMAGES) {
+                skipped++
+                continue
+            }
+            if (apiImages.any { it.uri == uri }) continue
+            val name = ImageUtils.queryName(ctx, uri)
+            val mime = ImageUtils.resolveMime(ctx, uri, name)
+            apiImages.add(PickedImage(uri, name, mime))
+        }
+        if (skipped > 0) {
+            addLog(LogLevel.WARN, "Maksimal $MAX_IMAGES gambar. $skipped gambar diabaikan.")
+        }
+    }
+
+    fun removeApiImage(uri: Uri) {
+        apiImages.removeAll { it.uri == uri }
+    }
+
+    private fun failApiForm(msg: String): Boolean {
+        apiFormError = msg
+        addLog(LogLevel.ERROR, msg)
+        return false
+    }
+
+    fun startApiSending() {
+        if (isApiSending) return
+        if (isSending) {
+            failApiForm("Tunggu pengiriman di tab Kirim selesai.")
+            return
+        }
+
+        val url = apiUrl.trim()
+        if (!url.matches(Regex("^https://[^/\\s]+.*$"))) {
+            failApiForm("URL API harus diawali https://host. Contoh: ${FeedbackApi.DEFAULT_ENDPOINT}")
+            return
+        }
+
+        val key = apiKey.trim()
+        if (key.length < FeedbackApi.MIN_KEY_LENGTH) {
+            failApiForm("Upload Key minimal ${FeedbackApi.MIN_KEY_LENGTH} karakter. Isi dulu di tab Pengaturan.")
+            return
+        }
+
+        val caption = apiCaption.trim()
+        if (caption.isEmpty()) {
+            failApiForm("Isi caption dulu (boleh berisi HTML, mis. <b> dan <blockquote>).")
+            return
+        }
+        if (caption.length > API_CAPTION_MAX) {
+            failApiForm("Caption maksimal $API_CAPTION_MAX karakter (sekarang ${caption.length}).")
+            return
+        }
+
+        val picked = apiImages.toList()
+        if (picked.isEmpty()) {
+            failApiForm("Pilih minimal satu gambar — API mewajibkan gambar JPEG.")
+            return
+        }
+
+        val count = countText.toIntOrNull()
+        if (count == null || count < 1 || count > 999) {
+            failApiForm("Jumlah kirim harus antara 1 dan 999.")
+            return
+        }
+
+        val delaySec = delayText.toDoubleOrNull()
+        if (delaySec == null || delaySec < 1.0) {
+            failApiForm("Jeda minimal 1 detik (batas aman).")
+            return
+        }
+        if (delaySec > 3600.0) {
+            failApiForm("Jeda maksimal 3600 detik.")
+            return
+        }
+
+        apiFormError = null
+        val totalSteps = count * picked.size
+        isApiSending = true
+        apiProgressDone = 0
+        apiProgressFailed = 0
+        apiProgressTotal = totalSteps
+        addLog(
+            LogLevel.INFO,
+            "Mulai API (${apiMode.label}): $count putaran, jeda ${Format.seconds(delaySec)} dtk, ${picked.size} gambar, caption ${caption.length} karakter"
+        )
+
+        apiSendJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val api = FeedbackApi(url, key, apiMode, apiBrand, apiVipKey, apiHwid)
+            var okCount = 0
+            var failCount = 0
+            var haltedByError = false
+
+            fun bumpDone() {
+                apiProgressDone = okCount + failCount
+            }
+
+            try {
+                // Siapkan gambar sekali di awal (IO thread): selalu dikonversi ke JPEG.
+                val prepared = ArrayList<Pair<String, ByteArray>>()
+                for (img in picked) {
+                    val jpeg = try {
+                        withContext(Dispatchers.IO) { ImageUtils.prepareJpeg(ctx, img) }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        null
+                    }
+                    if (jpeg == null) {
+                        failCount++
+                        apiProgressFailed = failCount
+                        bumpDone()
+                        addLog(LogLevel.ERROR, "Gagal memproses gambar \"${img.name}\" ke JPEG. Pengiriman dibatalkan.")
+                        haltedByError = true
+                        break
+                    }
+                    prepared.add(img.name to jpeg)
+                }
+
+                if (!haltedByError) {
+                    outer@ for (round in 1..count) {
+                        ensureActive()
+                        for ((name, jpeg) in prepared) {
+                            ensureActive()
+                            when (val res = withRateLimit(service = "API") { api.sendPhoto(jpeg, caption) }) {
+                                is TgResult.Ok -> {
+                                    okCount++
+                                    bumpDone()
+                                    val serverMsg = res.value.take(80)
+                                    val suffix = if (serverMsg.isNotBlank() && !serverMsg.equals("ok", ignoreCase = true)) {
+                                        " — $serverMsg"
+                                    } else {
+                                        ""
+                                    }
+                                    addLog(
+                                        LogLevel.OK,
+                                        "Terkirim via API (putaran $round/$count): $name$suffix"
+                                    )
+                                }
+                                is TgResult.Err -> {
+                                    failCount++
+                                    apiProgressFailed = failCount
+                                    bumpDone()
+                                    addLog(LogLevel.ERROR, "Gagal (API): ${apiErrorText(res)}")
+                                    haltedByError = true
+                                    break@outer
+                                }
+                            }
+                        }
+                        if (round < count) delay((delaySec * 1000).toLong())
+                    }
+                }
+            } catch (ce: CancellationException) {
+                addLog(LogLevel.WARN, "Pengiriman API dihentikan oleh pengguna.")
+                throw ce
+            } finally {
+                api.close()
+                isApiSending = false
+                val prefix = if (haltedByError) "Selesai API (dihentikan karena error)" else "Selesai API"
+                addLog(LogLevel.INFO, "$prefix: $okCount berhasil, $failCount gagal.")
+            }
+        }
+    }
+
+    fun stopApiSending() {
+        apiSendJob?.cancel()
+    }
+
+    private fun apiErrorText(e: TgResult.Err): String {
+        val d = e.description
+        val lower = d.lowercase(Locale.ROOT)
+        fun has(s: String) = lower.contains(s)
+        return when {
+            e.code == 429 -> "Kena rate limit API (429). Coba lagi dalam ${e.retryAfter ?: 5} detik."
+            e.code == -1 -> d
+            has("invalid upload key") -> "Upload Key ditolak server (Invalid upload key). Periksa di tab Pengaturan."
+            has("worker configuration incomplete") ->
+                "Konfigurasi worker di server belum lengkap (Worker configuration incomplete)."
+            has("jpeg required") -> "Server mewajibkan gambar JPEG (JPEG required)."
+            has("image too large") -> "Gambar terlalu besar untuk server (Image too large). Coba gambar lain."
+            has("chat not found") -> "Chat tujuan tidak ditemukan (chat not found)."
+            has("bot is not a member") -> "Bot belum menjadi anggota chat tujuan (bot is not a member)."
+            has("not enough rights") -> "Bot tidak punya izin yang cukup (not enough rights)."
+            has("message thread not found") -> "Thread pesan tidak ditemukan (message thread not found)."
+            has("unauthorized") -> "API menolak: Unauthorized. Periksa Upload Key."
+            has("forbidden") -> "API menolak: Forbidden."
+            e.code == 200 || e.code == 400 -> d
+            else -> "$d (kode ${e.code})"
+        }
+    }
+
     // ------------------------------------------------------------- Layar Chat
 
     val chatMessages = mutableStateListOf<ChatMessage>()
@@ -556,6 +840,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun <T> withRateLimit(
         logRetry: Boolean = true,
+        service: String = "Telegram",
         block: suspend () -> TgResult<T>
     ): TgResult<T> {
         var attempts = 0
@@ -564,7 +849,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (res is TgResult.Err && res.code == 429 && attempts < 6) {
                 val wait = (res.retryAfter ?: 5).coerceIn(1, 300)
                 if (logRetry) {
-                    addLog(LogLevel.WARN, "Kena limit Telegram (429). Menunggu $wait detik...")
+                    addLog(LogLevel.WARN, "Kena limit $service (429). Menunggu $wait detik...")
                 }
                 delay(wait * 1000L + 300L)
                 attempts++
@@ -658,12 +943,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         stopSending()
+        stopApiSending()
         pausePolling()
         super.onCleared()
     }
 
     companion object {
         const val MAX_IMAGES = 10
+        const val API_CAPTION_MAX = 1024
         private const val MAX_HISTORY = 200
         private const val MAX_LOGS = 250
 
@@ -671,5 +958,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_CHAT_ID = "chat_id"
         private const val KEY_CHAT_HISTORY = "chat_history"
         private const val KEY_UPDATE_OFFSET = "update_offset"
+        private const val KEY_API_URL = "api_url"
+        private const val KEY_API_KEY = "api_key"
+        private const val KEY_API_MODE = "api_mode"
+        private const val KEY_API_BRAND = "api_brand"
+        private const val KEY_API_VIP_KEY = "api_vip_key"
+        private const val KEY_API_HWID = "api_hwid"
     }
 }

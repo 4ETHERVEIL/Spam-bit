@@ -56,17 +56,20 @@ object ImageUtils {
     private fun baseName(name: String): String =
         name.substringBeforeLast('.').ifBlank { "foto" }
 
-    /**
-     * Membaca gambar menjadi byte siap kirim.
-     * - JPEG/PNG/WebP <= 9 MB dikirim apa adanya.
-     * - Format lain (mis. HEIC) atau file besar dikonversi ke JPEG dan diperkecil.
-     */
-    fun preparePhoto(context: Context, image: PickedImage): PreparedPhoto {
-        val raw = try {
+    private fun readBytes(context: Context, image: PickedImage): ByteArray =
+        try {
             context.contentResolver.openInputStream(image.uri)?.use { it.readBytes() }
         } catch (_: Exception) {
             null
         } ?: throw IllegalStateException("Gambar \"${image.name}\" tidak bisa dibaca.")
+
+    /**
+     * Membaca gambar menjadi byte siap kirim ke Telegram.
+     * - JPEG/PNG/WebP <= 9 MB dikirim apa adanya.
+     * - Format lain (mis. HEIC) atau file besar dikonversi ke JPEG dan diperkecil.
+     */
+    fun preparePhoto(context: Context, image: PickedImage): PreparedPhoto {
+        val raw = readBytes(context, image)
 
         val directMime = when {
             image.mime.equals("image/jpeg", ignoreCase = true) ||
@@ -86,10 +89,24 @@ object ImageUtils {
         }
 
         // Konversi / kompres ke JPEG
+        val output = encodeJpeg(raw, image.name)
+        return PreparedPhoto(output, "${baseName(image.name)}.jpg", "image/jpeg")
+    }
+
+    /**
+     * Selalu menghasilkan byte JPEG (dipakai API feedback upload yang mewajibkan
+     * gambar JPEG). Kualitas & ukuran mengikuti batas aman yang sama.
+     */
+    fun prepareJpeg(context: Context, image: PickedImage): ByteArray {
+        val raw = readBytes(context, image)
+        return encodeJpeg(raw, image.name)
+    }
+
+    private fun encodeJpeg(raw: ByteArray, name: String): ByteArray {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-            throw IllegalStateException("Format gambar \"${image.name}\" tidak didukung Telegram.")
+            throw IllegalStateException("Format gambar \"$name\" tidak didukung.")
         }
 
         var sample = 1
@@ -102,7 +119,7 @@ object ImageUtils {
             })
         } catch (_: OutOfMemoryError) {
             null
-        } ?: throw IllegalStateException("Gagal memproses gambar \"${image.name}\" (terlalu besar).")
+        } ?: throw IllegalStateException("Gagal memproses gambar \"$name\" (terlalu besar).")
 
         val scale = minOf(1f, MAX_DIMENSION.toFloat() / maxOf(decoded.width, decoded.height))
         val bitmap = if (scale < 1f) {
@@ -129,8 +146,8 @@ object ImageUtils {
         bitmap.recycle()
 
         if (output.size > MAX_PHOTO_BYTES) {
-            throw IllegalStateException("Gambar \"${image.name}\" terlalu besar (maks 10 MB).")
+            throw IllegalStateException("Gambar \"$name\" terlalu besar (maks 10 MB).")
         }
-        return PreparedPhoto(output, "${baseName(image.name)}.jpg", "image/jpeg")
+        return output
     }
 }

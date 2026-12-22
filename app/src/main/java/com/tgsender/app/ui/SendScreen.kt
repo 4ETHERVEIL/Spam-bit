@@ -299,7 +299,7 @@ private fun BatchCard(vm: MainViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = vm.countText,
-                    onValueChange = vm::setCountText,
+                    onValueChange = vm::onCountTextChange,
                     modifier = Modifier.weight(1f),
                     label = { Text("Jumlah kirim") },
                     singleLine = true,
@@ -308,7 +308,7 @@ private fun BatchCard(vm: MainViewModel) {
                 )
                 OutlinedTextField(
                     value = vm.delayText,
-                    onValueChange = vm::setDelayText,
+                    onValueChange = vm::onDelayTextChange,
                     modifier = Modifier.weight(1f),
                     label = { Text("Jeda (detik)") },
                     singleLine = true,

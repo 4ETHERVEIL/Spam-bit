@@ -165,11 +165,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var logSeq = 0L
     private var sendJob: Job? = null
 
-    fun setCountText(value: String) {
+    fun onCountTextChange(value: String) {
         countText = value.filter { it.isDigit() }.take(3)
     }
 
-    fun setDelayText(value: String) {
+    fun onDelayTextChange(value: String) {
         delayText = value
             .replace(',', '.')
             .filter { it.isDigit() || it == '.' }

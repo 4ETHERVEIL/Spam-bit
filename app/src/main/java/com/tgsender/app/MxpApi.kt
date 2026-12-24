@@ -15,25 +15,28 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Klien untuk API feedback upload (gambar base64 + caption HTML).
+ * Klien MXP.Feedback (mengikuti payload Valkyrie):
+ * POST ke endpoint feedback (default https://mandau-xp.click/api/feedback.php)
+ * dengan body application/x-www-form-urlencoded berisi field:
+ * base64_image, caption, vip_key, hwid, brand, brand_token.
  *
- * Kontrak mengikuti file referensi 07_valkyrie_feedback_upload_clean.lua:
- * - POST application/x-www-form-urlencoded, timeout 60 detik.
- * - Mode AUTO_FEEDBACK: base64_image, caption, bot_token=<UploadKey>.
- * - Mode MXP_FEEDBACK: base64_image, caption, vip_key, hwid, brand, brand_token=<UploadKey>.
- * - Sukses bila respons JSON memuat "status": true.
- * UploadKey tidak pernah dicetak ke log.
+ * brand_token adalah token brand yang tertanam di aplikasi dan di-decode saat
+ * runtime oleh [MxpToken] (XOR key "VK5ALT!"), bukan token bot pengguna.
+ * Timeout 60 detik; respons dianggap sukses bila HTTP 2xx dan JSON memuat
+ * "status": true. Token tidak pernah dicetak ke log.
  */
-class FeedbackApi(
+class MxpApi(
     endpoint: String,
-    uploadKey: String,
-    private val mode: ApiMode,
-    private val brand: String,
-    private val vipKey: String,
-    private val hwid: String
+    brandToken: String,
+    brand: String,
+    vipKey: String,
+    hwid: String
 ) {
-    private val url = endpoint.trim()
-    private val key = uploadKey.trim()
+    private val feedbackUrl = endpoint.trim()
+    private val token = brandToken.trim()
+    private val brandSlug = brand.trim().ifBlank { DEFAULT_BRAND }
+    private val vip = vipKey.trim()
+    private val deviceHwid = hwid.trim()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -71,22 +74,24 @@ class FeedbackApi(
         })
     }
 
-    suspend fun sendPhoto(jpegBytes: ByteArray, caption: String): TgResult<String> {
-        val base64Image = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+    /** MXP.Feedback: kirim JPEG (base64) + caption HTML + identitas brand. */
+    suspend fun sendFeedback(jpegBytes: ByteArray, caption: String): TgResult<String> {
         val form = FormBody.Builder()
-            .add("base64_image", base64Image)
+            .add("base64_image", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
             .add("caption", caption)
-        when (mode) {
-            ApiMode.AUTO_FEEDBACK -> form.add("bot_token", key)
-            ApiMode.MXP_FEEDBACK -> {
-                form.add("vip_key", vipKey.trim())
-                form.add("hwid", hwid.trim())
-                form.add("brand", brand.trim().ifBlank { DEFAULT_BRAND })
-                form.add("brand_token", key)
-            }
+            .add("vip_key", vip)
+            .add("hwid", deviceHwid)
+            .add("brand", brandSlug)
+            .add("brand_token", token)
+            .build()
+        return when (val r = postForm(feedbackUrl, form)) {
+            is TgResult.Ok -> TgResult.Ok(str(r.value, "msg") ?: "ok")
+            is TgResult.Err -> r
         }
-        val request = Request.Builder().url(url).post(form.build()).build()
+    }
 
+    private suspend fun postForm(url: String, body: FormBody): TgResult<JSONObject> {
+        val request = Request.Builder().url(url).post(body).build()
         return try {
             val response = client.newCall(request).awaitResponse()
             response.use { resp ->
@@ -97,11 +102,10 @@ class FeedbackApi(
                     null
                 }
                 val accepted = json?.optBoolean("status", false) == true
-                val msg = json?.let { str(it, "msg") ?: str(it, "message") }
-
                 if (resp.isSuccessful && accepted) {
-                    TgResult.Ok(msg ?: "ok")
+                    TgResult.Ok(json ?: JSONObject())
                 } else {
+                    val msg = json?.let { str(it, "msg") ?: str(it, "message") ?: str(it, "error") }
                     val retryAfter = json?.optInt("retry_after", -1)?.takeIf { it > 0 }
                         ?: json?.optJSONObject("parameters")
                             ?.optInt("retry_after", -1)
@@ -111,12 +115,7 @@ class FeedbackApi(
                     } else {
                         bodyText.take(300)
                     }
-                    val code = when {
-                        resp.code == 429 -> 429
-                        resp.isSuccessful -> 200
-                        else -> resp.code
-                    }
-                    TgResult.Err(code, desc, retryAfter)
+                    TgResult.Err(resp.code, desc, retryAfter)
                 }
             }
         } catch (e: IOException) {
@@ -131,8 +130,8 @@ class FeedbackApi(
     }
 
     companion object {
-        const val DEFAULT_ENDPOINT = "https://mandau-xp.click/api/feedback.php"
+        const val DEFAULT_FEEDBACK_URL = "https://mandau-xp.click/api/feedback.php"
         const val DEFAULT_BRAND = "valkyrie"
-        const val MIN_KEY_LENGTH = 16
+        const val MIN_TOKEN_LENGTH = 16
     }
 }

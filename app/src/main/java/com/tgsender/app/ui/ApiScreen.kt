@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.tgsender.app.MainViewModel
+import com.tgsender.app.MxpApi
 
 @Composable
 fun ApiScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
@@ -86,14 +87,9 @@ fun ApiScreen(vm: MainViewModel, onOpenSettings: () -> Unit) {
     }
 }
 
-private fun maskKey(key: String): String {
-    val t = key.trim()
-    return if (t.length <= 8) "••••" else "••••${t.takeLast(4)}"
-}
-
 @Composable
 private fun ApiConfigCard(vm: MainViewModel, onOpenSettings: () -> Unit) {
-    val configured = vm.apiUrl.isNotBlank() && vm.apiKey.length >= 16
+    val configured = vm.apiUrl.trim().matches(Regex("^https://[^/\\s]+.*$"))
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (configured) {
@@ -111,7 +107,7 @@ private fun ApiConfigCard(vm: MainViewModel, onOpenSettings: () -> Unit) {
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (configured) "API siap dipakai" else "API belum diatur",
+                    text = if (configured) "Metode MXP Feedback siap" else "Endpoint API belum valid",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = if (configured) {
@@ -123,9 +119,9 @@ private fun ApiConfigCard(vm: MainViewModel, onOpenSettings: () -> Unit) {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = if (configured) {
-                        "Endpoint: ${vm.apiUrl}\nMode: ${vm.apiMode.label} • Key: ${maskKey(vm.apiKey)}"
+                        "Endpoint: ${vm.apiUrl}\nBrand: ${vm.apiBrand.ifBlank { MxpApi.DEFAULT_BRAND }} • Brand token: tertanam\nFields: base64_image, caption, vip_key, hwid, brand, brand_token"
                     } else {
-                        "Isi URL Endpoint dan Upload Key dulu di tab Pengaturan."
+                        "Isi URL Endpoint yang diawali https:// di tab Pengaturan."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = if (configured) {
@@ -162,7 +158,7 @@ private fun ApiWarningCard() {
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "Tab ini mengirim gambar + caption ke endpoint API yang kamu atur (bukan langsung ke Telegram). Gunakan hanya untuk chat milikmu atau penerima yang memberi izin.",
+                text = "Tab ini mengirim gambar + caption berulang dengan metode MXP.Feedback (base64_image, caption, vip_key, hwid, brand, brand_token) ke endpoint yang kamu atur — bukan langsung ke Telegram. Gunakan hanya untuk chat milikmu atau penerima yang memberi izin.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )

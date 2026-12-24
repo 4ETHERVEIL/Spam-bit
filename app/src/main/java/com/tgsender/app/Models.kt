@@ -44,12 +44,6 @@ sealed class TgResult<out T> {
     ) : TgResult<Nothing>()
 }
 
-/** Mode pengiriman untuk API feedback upload. */
-enum class ApiMode(val label: String) {
-    AUTO_FEEDBACK("AutoFeedback"),
-    MXP_FEEDBACK("MXP Feedback")
-}
-
 enum class LogLevel { INFO, OK, WARN, ERROR }
 
 data class LogEntry(

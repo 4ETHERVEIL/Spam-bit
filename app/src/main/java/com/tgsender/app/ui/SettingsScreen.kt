@@ -1,6 +1,5 @@
 package com.tgsender.app.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +31,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,14 +46,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import com.tgsender.app.ApiMode
-import com.tgsender.app.FeedbackApi
 import com.tgsender.app.MainViewModel
+import com.tgsender.app.MxpApi
 
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     var showToken by rememberSaveable { mutableStateOf(false) }
-    var showApiKey by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -224,7 +220,7 @@ fun SettingsScreen(vm: MainViewModel) {
             }
         }
 
-        // Pengaturan API (spam via API feedback upload)
+        // Pengaturan API (metode MXP.Feedback)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
             Column(
                 modifier = Modifier
@@ -233,12 +229,12 @@ fun SettingsScreen(vm: MainViewModel) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Spam via API (feedback upload)",
+                    text = "Spam via API (MXP Feedback)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "Kirim gambar + caption HTML berulang ke endpoint API (format dari file feedback upload: base64_image, caption, bot_token / brand_token).",
+                    text = "Metode mengikuti MXP.Feedback: POST application/x-www-form-urlencoded berisi base64_image, caption, vip_key, hwid, brand, dan brand_token. Brand token sudah tertanam di aplikasi (di-decode XOR saat runtime), jadi tidak perlu mengisi Upload Key.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -246,85 +242,36 @@ fun SettingsScreen(vm: MainViewModel) {
                     value = vm.apiUrl,
                     onValueChange = vm::updateApiUrl,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("URL Endpoint API") },
-                    placeholder = { Text(FeedbackApi.DEFAULT_ENDPOINT) },
+                    label = { Text("URL Endpoint Feedback") },
+                    placeholder = { Text(MxpApi.DEFAULT_FEEDBACK_URL) },
                     singleLine = true,
-                    supportingText = { Text("Wajib diawali https://") }
+                    supportingText = { Text("Wajib diawali https:// • default ${MxpApi.DEFAULT_FEEDBACK_URL}") }
                 )
                 OutlinedTextField(
-                    value = vm.apiKey,
-                    onValueChange = vm::updateApiKey,
+                    value = vm.apiBrand,
+                    onValueChange = vm::updateApiBrand,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Upload Key / bot_token") },
-                    placeholder = { Text("64 karakter hex") },
+                    label = { Text("Brand") },
+                    placeholder = { Text(MxpApi.DEFAULT_BRAND) },
                     singleLine = true,
-                    visualTransformation = if (showApiKey) {
-                        VisualTransformation.None
-                    } else {
-                        PasswordVisualTransformation()
-                    },
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (showApiKey) "Sembunyikan key" else "Tampilkan key"
-                            )
-                        }
-                    },
-                    supportingText = { Text("Minimal 16 karakter. Disimpan lokal, tidak pernah dicetak ke log.") }
+                    supportingText = { Text("Field brand; kosongkan untuk memakai \"${MxpApi.DEFAULT_BRAND}\".") }
                 )
-                Text(
-                    text = "Mode pengiriman",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium
+                OutlinedTextField(
+                    value = vm.apiVipKey,
+                    onValueChange = vm::updateApiVipKey,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("VIP Key (opsional)") },
+                    placeholder = { Text("dikirim sebagai vip_key") },
+                    singleLine = true
                 )
-                ApiMode.entries.forEach { mode ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { vm.updateApiMode(mode) },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = vm.apiMode == mode,
-                            onClick = { vm.updateApiMode(mode) }
-                        )
-                        Text(
-                            text = when (mode) {
-                                ApiMode.AUTO_FEEDBACK ->
-                                    "AutoFeedback — field base64_image, caption, bot_token"
-                                ApiMode.MXP_FEEDBACK ->
-                                    "MXP Feedback — base64_image, caption, vip_key, hwid, brand, brand_token"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                if (vm.apiMode == ApiMode.MXP_FEEDBACK) {
-                    OutlinedTextField(
-                        value = vm.apiBrand,
-                        onValueChange = vm::updateApiBrand,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Brand") },
-                        placeholder = { Text(FeedbackApi.DEFAULT_BRAND) },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = vm.apiVipKey,
-                        onValueChange = vm::updateApiVipKey,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("VIP Key (opsional)") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = vm.apiHwid,
-                        onValueChange = vm::updateApiHwid,
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("HWID (opsional)") },
-                        singleLine = true
-                    )
-                }
+                OutlinedTextField(
+                    value = vm.apiHwid,
+                    onValueChange = vm::updateApiHwid,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("HWID (opsional)") },
+                    placeholder = { Text("dikirim sebagai hwid") },
+                    singleLine = true
+                )
             }
         }
 
@@ -344,7 +291,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Bot Token, Chat ID, dan Upload Key hanya disimpan di perangkat ini. Bot Token & Chat ID hanya dikirim ke api.telegram.org; Upload Key hanya dikirim ke URL endpoint API yang kamu isi sendiri. Jangan pernah menaruh token/key di source code atau repo GitHub.",
+                    text = "Bot Token & Chat ID hanya dikirim ke api.telegram.org. Brand token MXP tertanam ter-encode di aplikasi (di-decode saat runtime, bukan Bot Token pengguna) dan bersama VIP Key/HWID hanya dikirim ke URL endpoint API yang kamu atur; semuanya tidak pernah dicetak ke log. Jangan pernah menaruh Bot Token di source code atau repo GitHub.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -77,15 +77,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------- Pengaturan API
 
     var apiUrl by mutableStateOf(
-        prefs.getString(KEY_API_URL, FeedbackApi.DEFAULT_ENDPOINT) ?: FeedbackApi.DEFAULT_ENDPOINT
+        prefs.getString(KEY_API_URL, null)?.takeIf { it.isNotBlank() }
+            ?: MxpApi.DEFAULT_FEEDBACK_URL
     )
         private set
-    var apiKey by mutableStateOf(prefs.getString(KEY_API_KEY, "") ?: "")
-        private set
-    var apiMode by mutableStateOf(loadApiMode())
-        private set
     var apiBrand by mutableStateOf(
-        prefs.getString(KEY_API_BRAND, FeedbackApi.DEFAULT_BRAND) ?: FeedbackApi.DEFAULT_BRAND
+        prefs.getString(KEY_API_BRAND, null)?.takeIf { it.isNotBlank() }
+            ?: MxpApi.DEFAULT_BRAND
     )
         private set
     var apiVipKey by mutableStateOf(prefs.getString(KEY_API_VIP_KEY, "") ?: "")
@@ -93,31 +91,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var apiHwid by mutableStateOf(prefs.getString(KEY_API_HWID, "") ?: "")
         private set
 
-    private fun loadApiMode(): ApiMode {
-        val raw = prefs.getString(KEY_API_MODE, ApiMode.AUTO_FEEDBACK.name)
-        return ApiMode.entries.firstOrNull { it.name == raw } ?: ApiMode.AUTO_FEEDBACK
-    }
-
     fun updateApiUrl(value: String) {
         val v = value.trim()
         if (v == apiUrl) return
         apiUrl = v
         prefs.edit().putString(KEY_API_URL, v).apply()
         apiFormError = null
-    }
-
-    fun updateApiKey(value: String) {
-        val v = value.trim()
-        if (v == apiKey) return
-        apiKey = v
-        prefs.edit().putString(KEY_API_KEY, v).apply()
-        apiFormError = null
-    }
-
-    fun updateApiMode(value: ApiMode) {
-        if (value == apiMode) return
-        apiMode = value
-        prefs.edit().putString(KEY_API_MODE, value.name).apply()
     }
 
     fun updateApiBrand(value: String) {
@@ -519,13 +498,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         val url = apiUrl.trim()
         if (!url.matches(Regex("^https://[^/\\s]+.*$"))) {
-            failApiForm("URL API harus diawali https://host. Contoh: ${FeedbackApi.DEFAULT_ENDPOINT}")
+            failApiForm("URL API harus diawali https://host. Contoh: ${MxpApi.DEFAULT_FEEDBACK_URL}")
             return
         }
 
-        val key = apiKey.trim()
-        if (key.length < FeedbackApi.MIN_KEY_LENGTH) {
-            failApiForm("Upload Key minimal ${FeedbackApi.MIN_KEY_LENGTH} karakter. Isi dulu di tab Pengaturan.")
+        val brandToken = MxpToken.decode()
+        if (brandToken.length < MxpApi.MIN_TOKEN_LENGTH) {
+            failApiForm("Token brand tertanam tidak valid (minimal ${MxpApi.MIN_TOKEN_LENGTH} karakter).")
             return
         }
 
@@ -569,12 +548,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         apiProgressTotal = totalSteps
         addLog(
             LogLevel.INFO,
-            "Mulai API (${apiMode.label}): $count putaran, jeda ${Format.seconds(delaySec)} dtk, ${picked.size} gambar, caption ${caption.length} karakter"
+            "Mulai API (MXP Feedback): $count putaran, jeda ${Format.seconds(delaySec)} dtk, ${picked.size} gambar, caption ${caption.length} karakter"
         )
 
         apiSendJob = viewModelScope.launch {
             val ctx = getApplication<Application>()
-            val api = FeedbackApi(url, key, apiMode, apiBrand, apiVipKey, apiHwid)
+            val api = MxpApi(url, brandToken, apiBrand, apiVipKey, apiHwid)
             var okCount = 0
             var failCount = 0
             var haltedByError = false
@@ -610,7 +589,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         ensureActive()
                         for ((name, jpeg) in prepared) {
                             ensureActive()
-                            when (val res = withRateLimit(service = "API") { api.sendPhoto(jpeg, caption) }) {
+                            when (val res = withRateLimit(service = "API") { api.sendFeedback(jpeg, caption) }) {
                                 is TgResult.Ok -> {
                                     okCount++
                                     bumpDone()
@@ -661,7 +640,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return when {
             e.code == 429 -> "Kena rate limit API (429). Coba lagi dalam ${e.retryAfter ?: 5} detik."
             e.code == -1 -> d
-            has("invalid upload key") -> "Upload Key ditolak server (Invalid upload key). Periksa di tab Pengaturan."
+            has("invalid upload key") ->
+                "Token brand ditolak server (Invalid upload key). Pastikan endpoint memakai token brand yang benar."
             has("worker configuration incomplete") ->
                 "Konfigurasi worker di server belum lengkap (Worker configuration incomplete)."
             has("jpeg required") -> "Server mewajibkan gambar JPEG (JPEG required)."
@@ -670,7 +650,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             has("bot is not a member") -> "Bot belum menjadi anggota chat tujuan (bot is not a member)."
             has("not enough rights") -> "Bot tidak punya izin yang cukup (not enough rights)."
             has("message thread not found") -> "Thread pesan tidak ditemukan (message thread not found)."
-            has("unauthorized") -> "API menolak: Unauthorized. Periksa Upload Key."
+            has("unauthorized") -> "API menolak: Unauthorized. Periksa token brand / endpoint."
             has("forbidden") -> "API menolak: Forbidden."
             e.code == 200 || e.code == 400 -> d
             else -> "$d (kode ${e.code})"
@@ -959,8 +939,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_CHAT_HISTORY = "chat_history"
         private const val KEY_UPDATE_OFFSET = "update_offset"
         private const val KEY_API_URL = "api_url"
-        private const val KEY_API_KEY = "api_key"
-        private const val KEY_API_MODE = "api_mode"
         private const val KEY_API_BRAND = "api_brand"
         private const val KEY_API_VIP_KEY = "api_vip_key"
         private const val KEY_API_HWID = "api_hwid"

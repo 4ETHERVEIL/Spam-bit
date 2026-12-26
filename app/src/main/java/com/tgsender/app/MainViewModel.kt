@@ -154,36 +154,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (isDetecting) return
+        if (isSyncingChat) {
+            detectInfo = DetectInfo("Sinkronisasi chat sedang berjalan, coba lagi sebentar.", isError = true)
+            return
+        }
         isDetecting = true
         detectInfo = null
+
+        // Kandidat dari riwayat chat lokal (tetap bisa dideteksi walau update Telegram sudah terpakai).
+        val localChats = LinkedHashMap<String, String>()
+        for (m in chatMessages) {
+            val id = m.chatId.trim()
+            if (id.isEmpty()) continue
+            val sender = m.sender
+            val isRealName = sender.isNotBlank() && sender != "Saya" && sender != "Sistem"
+            if (!localChats.containsKey(id)) {
+                localChats[id] = if (isRealName) sender else "Riwayat chat"
+            } else if (localChats[id] == "Riwayat chat" && isRealName) {
+                localChats[id] = sender
+            }
+        }
 
         val wasPolling = pollingEnabled
         if (wasPolling) pausePolling()
 
         viewModelScope.launch {
             val api = TelegramApi(t)
+            val merged = LinkedHashMap<String, String>()
+            var tgError: String? = null
             try {
                 when (val r = withRateLimit(logRetry = false) { api.getRecentChats() }) {
                     is TgResult.Ok -> {
-                        detectedChats = r.value
-                        if (r.value.isEmpty()) {
-                            val msg = "Belum ada pesan masuk ke bot. Kirim pesan ke bot kamu dari Telegram dulu, lalu tekan Deteksi lagi."
-                            detectInfo = DetectInfo(msg, isError = true)
-                            addLog(LogLevel.WARN, msg)
-                        } else {
-                            val msg = "Ditemukan ${r.value.size} chat. Pilih \"Pakai\" pada chat yang diinginkan."
-                            detectInfo = DetectInfo(msg, isError = false)
-                            addLog(LogLevel.OK, msg)
-                        }
+                        for ((id, name) in r.value) merged[id] = name
                     }
                     is TgResult.Err -> {
-                        val msg = "Deteksi gagal: ${errorText(r)}"
-                        detectInfo = DetectInfo(msg, isError = true)
-                        addLog(LogLevel.ERROR, msg)
+                        tgError = errorText(r)
                     }
                 }
             } finally {
                 api.close()
+                val tgCount = merged.size
+                val localOnlyCount = localChats.keys.count { !merged.containsKey(it) }
+                for ((id, name) in localChats) {
+                    if (!merged.containsKey(id)) merged[id] = name
+                }
+                detectedChats = merged.map { it.key to it.value }
+                if (merged.isEmpty()) {
+                    val msg = if (tgError != null) {
+                        "Deteksi gagal: $tgError"
+                    } else {
+                        "Belum ada chat terdeteksi. Kirim pesan ke bot dari Telegram atau kirim pesan dulu, lalu tekan Deteksi lagi."
+                    }
+                    detectInfo = DetectInfo(msg, isError = true)
+                    addLog(if (tgError != null) LogLevel.ERROR else LogLevel.WARN, msg)
+                } else {
+                    val msg = when {
+                        tgError != null ->
+                            "Ditemukan ${merged.size} chat dari riwayat lokal (Telegram: $tgError). Pilih \"Pakai\"."
+                        tgCount == 0 ->
+                            "Ditemukan ${merged.size} chat dari riwayat lokal. Pilih \"Pakai\"."
+                        localOnlyCount > 0 ->
+                            "Ditemukan ${merged.size} chat ($tgCount dari Telegram, $localOnlyCount dari riwayat lokal). Pilih \"Pakai\"."
+                        else ->
+                            "Ditemukan ${merged.size} chat dari Telegram. Pilih \"Pakai\"."
+                    }
+                    detectInfo = DetectInfo(msg, isError = false)
+                    addLog(if (tgError != null) LogLevel.WARN else LogLevel.OK, msg)
+                }
                 isDetecting = false
                 if (wasPolling && pollingEnabled) startPolling()
             }
@@ -679,6 +716,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var pollingError by mutableStateOf<String?>(null)
         private set
+    var isSyncingChat by mutableStateOf(false)
+        private set
+    var chatSyncInfo by mutableStateOf<String?>(null)
+        private set
     private var pollJob: Job? = null
     private var pollGeneration = 0
 
@@ -692,6 +733,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startPolling() {
         if (pollJob?.isActive == true) return
+        if (isSyncingChat) {
+            pollingError = "Sinkronisasi sedang berjalan, coba lagi sebentar."
+            return
+        }
         val t = token.trim()
         if (t.isEmpty()) {
             pollingError = "Token belum diisi. Buka tab Pengaturan."
@@ -797,6 +842,102 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun clearChatAttachment() {
         chatAttachment = null
         chatMediaError = null
+    }
+
+    /**
+     * Ambil pesan masuk yang masih tersimpan di antrean update Telegram (getUpdates)
+     * lalu gabungkan ke riwayat lokal. Bot API tidak menyediakan riwayat chat penuh:
+     * hanya update yang belum terkonfirmasi (umumnya pesan masuk < 24 jam) yang bisa diambil.
+     * [auto] = dipanggil otomatis saat tab Chat dibuka (dilewati bila polling aktif).
+     */
+    fun syncChatFromTelegram(auto: Boolean = false) {
+        if (isSyncingChat || isDetecting) return
+        val t = token.trim()
+        if (t.isEmpty()) {
+            if (auto) return
+            chatSyncInfo = "Token belum diisi. Buka tab Pengaturan."
+            addLog(LogLevel.ERROR, "Sinkronisasi chat: token belum diisi.")
+            return
+        }
+        if (auto && pollingEnabled) return
+        isSyncingChat = true
+        chatSyncInfo = null
+
+        val wasPolling = pollingEnabled
+        if (wasPolling) pausePolling()
+
+        viewModelScope.launch {
+            val api = TelegramApi(t)
+            var added = 0
+            var skipped = 0
+            var rounds = 0
+            var offset = prefs.getLong(KEY_UPDATE_OFFSET, 0L)
+            var errorMsg: String? = null
+            try {
+                while (rounds < 20) {
+                    rounds++
+                    when (val res = withRateLimit(logRetry = false) { api.getUpdates(offset, timeoutSec = 0) }) {
+                        is TgResult.Ok -> {
+                            val updates = res.value
+                            if (updates.isEmpty()) break
+                            val fresh = ArrayList<ChatMessage>()
+                            for (u in updates) {
+                                offset = maxOf(offset, u.updateId + 1)
+                                val mid = u.messageId.takeIf { it > 0L }
+                                val duplicate = mid != null && (
+                                    chatMessages.any { it.chatId == u.chatId && it.messageId == mid } ||
+                                        fresh.any { it.chatId == u.chatId && it.messageId == mid }
+                                    )
+                                if (duplicate) {
+                                    skipped++
+                                    continue
+                                }
+                                fresh.add(
+                                    ChatMessage(
+                                        id = newId(),
+                                        chatId = u.chatId,
+                                        outgoing = false,
+                                        sender = u.sender,
+                                        text = u.text,
+                                        time = u.dateMillis,
+                                        messageId = mid
+                                    )
+                                )
+                            }
+                            prefs.edit().putLong(KEY_UPDATE_OFFSET, offset).apply()
+                            if (fresh.isNotEmpty()) {
+                                addChatMessages(fresh)
+                                added += fresh.size
+                            }
+                        }
+                        is TgResult.Err -> {
+                            errorMsg = errorText(res)
+                            break
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                errorMsg = e.message ?: e.javaClass.simpleName
+            } finally {
+                api.close()
+                isSyncingChat = false
+                if (wasPolling && pollingEnabled) startPolling()
+            }
+            if (errorMsg != null) {
+                chatSyncInfo = "Sinkron gagal: $errorMsg"
+                addLog(LogLevel.ERROR, "Sinkronisasi chat gagal: $errorMsg")
+            } else {
+                chatSyncInfo = when {
+                    added > 0 && skipped > 0 -> "Sinkron: $added pesan baru, $skipped duplikat dilewati."
+                    added > 0 -> "Sinkron: $added pesan masuk baru ditambahkan."
+                    skipped > 0 -> "Sinkron: $skipped pesan sudah ada di riwayat."
+                    else -> "Tidak ada pesan masuk baru di Telegram (Bot API hanya bisa mengambil update yang belum terkonfirmasi)."
+                }
+                addLog(LogLevel.OK, "Sinkronisasi chat: $added baru, $skipped duplikat.")
+            }
+        }
     }
 
     fun sendChatMessage() {
@@ -1098,7 +1239,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun addChatMessages(newMessages: List<ChatMessage>) {
         if (newMessages.isEmpty()) return
-        chatMessages.addAll(newMessages)
+        val fresh = ArrayList<ChatMessage>(newMessages.size)
+        for (m in newMessages) {
+            val mid = m.messageId
+            if (mid != null && mid > 0L) {
+                if (chatMessages.any { it.chatId == m.chatId && it.messageId == mid }) continue
+                if (fresh.any { it.chatId == m.chatId && it.messageId == mid }) continue
+            }
+            fresh.add(m)
+        }
+        if (fresh.isEmpty()) return
+        chatMessages.addAll(fresh)
         while (chatMessages.size > MAX_HISTORY) chatMessages.removeAt(0)
         saveChatHistory()
     }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
@@ -70,6 +71,10 @@ fun ChatScreen(vm: MainViewModel) {
         if (vm.chatMessages.isNotEmpty()) {
             listState.animateScrollToItem(vm.chatMessages.lastIndex)
         }
+    }
+    // Saat tab Chat dibuka, coba ambil pesan masuk yang masih tersimpan di Telegram.
+    LaunchedEffect(Unit) {
+        vm.syncChatFromTelegram(auto = true)
     }
 
     val mediaPicker = rememberLauncherForActivityResult(
@@ -247,22 +252,34 @@ fun ChatScreen(vm: MainViewModel) {
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (vm.chatMessages.isEmpty()) {
-                            "Belum ada riwayat chat"
+                    TextButton(
+                        onClick = { vm.syncChatFromTelegram() },
+                        enabled = !vm.isSyncingChat,
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) {
+                        if (vm.isSyncingChat) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
                         } else {
-                            "Tekan lama pesan untuk menghapus satu pesan"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (vm.isSyncingChat) "Menyinkronkan..." else "Sinkronkan")
+                    }
+                    Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = {
                             clearOnTelegram = false
                             showClearDialog = true
                         },
-                        enabled = vm.chatMessages.isNotEmpty()
+                        enabled = vm.chatMessages.isNotEmpty(),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.DeleteSweep,
@@ -272,6 +289,26 @@ fun ChatScreen(vm: MainViewModel) {
                         Spacer(Modifier.width(4.dp))
                         Text("Hapus chat")
                     }
+                }
+                vm.chatSyncInfo?.let { info ->
+                    Text(
+                        text = info,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (info.startsWith("Sinkron gagal")) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
+                    )
+                }
+                if (vm.chatMessages.isNotEmpty()) {
+                    Text(
+                        text = "Tekan lama pesan untuk menghapus satu pesan.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
+                    )
                 }
             }
         }
@@ -300,7 +337,7 @@ fun ChatScreen(vm: MainViewModel) {
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Aktifkan \"Terima pesan\" untuk menerima balasan lewat getUpdates, atau kirim pesan/foto/video lewat kolom di bawah. Pesan dari tab Kirim juga muncul di sini.",
+                        text = "Pesan masuk dari Telegram diambil otomatis saat tab ini dibuka (lewat getUpdates) atau tekan \"Sinkronkan\". Aktifkan \"Terima pesan\" agar pesan baru terus dipantau, lalu kirim pesan/foto/video lewat kolom di bawah. Pesan dari tab Kirim juga muncul di sini.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center

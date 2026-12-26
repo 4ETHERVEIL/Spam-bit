@@ -75,7 +75,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 Spacer(Modifier.height(6.dp))
                 GuideStep("1", "Buat bot di @BotFather di Telegram, kirim /newbot, lalu salin tokennya.")
                 GuideStep("2", "Kirim /start ke bot kamu (atau tambahkan bot ke grup/channel).")
-                GuideStep("3", "Tempel Bot Token di bawah, lalu tekan \"Deteksi Chat ID\" atau isi Chat ID manual.")
+                GuideStep("3", "Tempel Bot Token di bawah, lalu tekan \"Deteksi Chat ID\" (mencari dari update Telegram dan riwayat chat lokal) atau isi Chat ID manual.")
             }
         }
 
@@ -147,7 +147,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 )
                 Spacer(Modifier.width(8.dp))
             }
-            Text("Deteksi Chat ID dari Pesan Terakhir")
+            Text("Deteksi Chat ID dari Telegram & Riwayat")
         }
 
         // Hasil tes koneksi

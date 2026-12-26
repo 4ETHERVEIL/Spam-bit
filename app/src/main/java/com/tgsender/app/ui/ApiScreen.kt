@@ -172,13 +172,13 @@ private fun ApiCaptionCard(vm: MainViewModel) {
         value = vm.apiCaption,
         onValueChange = { if (it.length <= MainViewModel.API_CAPTION_MAX) vm.apiCaption = it },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text("Caption (HTML)") },
+        label = { Text("Caption (HTML, opsional)") },
         placeholder = { Text("<b>Judul</b>\n<blockquote>Isi caption...</blockquote>") },
         minLines = 3,
         maxLines = 7,
         supportingText = {
             Text(
-                "${vm.apiCaption.length}/${MainViewModel.API_CAPTION_MAX} karakter • tag HTML seperti <b>, <i>, <blockquote> didukung"
+                "${vm.apiCaption.length}/${MainViewModel.API_CAPTION_MAX} karakter • opsional • tag HTML seperti <b>, <i>, <blockquote> didukung"
             )
         }
     )

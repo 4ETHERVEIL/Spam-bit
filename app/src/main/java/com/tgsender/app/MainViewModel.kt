@@ -17,8 +17,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 
@@ -431,6 +433,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (ce: CancellationException) {
                 addLog(LogLevel.WARN, "Pengiriman dihentikan oleh pengguna.")
                 throw ce
+            } catch (e: Exception) {
+                addLog(LogLevel.ERROR, "Pengiriman gagal karena error tak terduga: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 api.close()
                 isSending = false
@@ -497,8 +501,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val url = apiUrl.trim()
-        if (!url.matches(Regex("^https://[^/\\s]+.*$"))) {
-            failApiForm("URL API harus diawali https://host. Contoh: ${MxpApi.DEFAULT_FEEDBACK_URL}")
+        val parsedUrl = url.toHttpUrlOrNull()
+        if (parsedUrl == null || parsedUrl.scheme != "https" || parsedUrl.host.isBlank()) {
+            failApiForm("URL API harus HTTPS dan valid. Contoh: ${MxpApi.DEFAULT_FEEDBACK_URL}")
             return
         }
 
@@ -509,10 +514,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         val caption = apiCaption.trim()
-        if (caption.isEmpty()) {
-            failApiForm("Isi caption dulu (boleh berisi HTML, mis. <b> dan <blockquote>).")
-            return
-        }
         if (caption.length > API_CAPTION_MAX) {
             failApiForm("Caption maksimal $API_CAPTION_MAX karakter (sekarang ${caption.length}).")
             return
@@ -553,7 +554,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         apiSendJob = viewModelScope.launch {
             val ctx = getApplication<Application>()
-            val api = MxpApi(url, brandToken, apiBrand, apiVipKey, apiHwid)
+            var api: MxpApi? = null
             var okCount = 0
             var failCount = 0
             var haltedByError = false
@@ -563,6 +564,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             try {
+                val client = MxpApi(url, brandToken, apiBrand, apiVipKey, apiHwid)
+                api = client
                 // Siapkan gambar sekali di awal (IO thread): selalu dikonversi ke JPEG.
                 val prepared = ArrayList<Pair<String, ByteArray>>()
                 for (img in picked) {
@@ -589,7 +592,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         ensureActive()
                         for ((name, jpeg) in prepared) {
                             ensureActive()
-                            when (val res = withRateLimit(service = "API") { api.sendFeedback(jpeg, caption) }) {
+                            when (val res = withRateLimit(service = "API") { client.sendFeedback(jpeg, caption) }) {
                                 is TgResult.Ok -> {
                                     okCount++
                                     bumpDone()
@@ -620,8 +623,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (ce: CancellationException) {
                 addLog(LogLevel.WARN, "Pengiriman API dihentikan oleh pengguna.")
                 throw ce
+            } catch (e: Exception) {
+                addLog(LogLevel.ERROR, "Pengiriman API gagal karena error tak terduga: ${e.message ?: e.javaClass.simpleName}")
             } finally {
-                api.close()
+                api?.close()
                 isApiSending = false
                 val prefix = if (haltedByError) "Selesai API (dihentikan karena error)" else "Selesai API"
                 addLog(LogLevel.INFO, "$prefix: $okCount berhasil, $failCount gagal.")
@@ -661,6 +666,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val chatMessages = mutableStateListOf<ChatMessage>()
     var chatInput by mutableStateOf("")
+    var chatAttachment by mutableStateOf<ChatAttachment?>(null)
+        private set
+    var isChatSending by mutableStateOf(false)
+        private set
+    var chatMediaError by mutableStateOf<String?>(null)
+        private set
 
     var pollingEnabled by mutableStateOf(false)
         private set
@@ -759,61 +770,207 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         pausePolling()
     }
 
+    fun attachChatMedia(uri: Uri) {
+        if (isChatSending) return
+        val ctx = getApplication<Application>()
+        val name = ImageUtils.queryName(ctx, uri)
+        val mime = ImageUtils.resolveMime(ctx, uri, name)
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val isVideo = mime.startsWith("video/") || ext in VIDEO_EXTENSIONS
+        if (isVideo) {
+            val size = ImageUtils.querySize(ctx, uri)
+            if (size != null && size > ImageUtils.MAX_VIDEO_BYTES) {
+                val mb = size / (1024L * 1024L)
+                val msg = "Video terlalu besar ($mb MB). Batas Telegram 50 MB."
+                chatMediaError = msg
+                addLog(LogLevel.WARN, msg)
+                return
+            }
+        }
+        chatMediaError = null
+        chatAttachment = ChatAttachment(uri, name, mime, isVideo)
+    }
+
+    fun clearChatAttachment() {
+        chatAttachment = null
+        chatMediaError = null
+    }
+
     fun sendChatMessage() {
+        if (isChatSending) return
         val text = chatInput.trim()
-        if (text.isEmpty()) return
+        val attachment = chatAttachment
+        if (text.isEmpty() && attachment == null) return
         val t = token.trim()
         val chat = chatId.trim()
         if (t.isEmpty() || chat.isEmpty()) {
             addLog(LogLevel.ERROR, "Isi Token dan Chat ID di tab Pengaturan dulu.")
             return
         }
-        if (text.length > 4096) {
-            addLog(LogLevel.ERROR, "Pesan maksimal 4096 karakter.")
+        if (attachment == null && text.length > 4096) {
+            chatMediaError = "Pesan maksimal 4096 karakter."
+            addLog(LogLevel.ERROR, chatMediaError!!)
             return
         }
+        if (attachment != null && text.length > 1024) {
+            chatMediaError = "Caption foto/video maksimal 1024 karakter."
+            addLog(LogLevel.ERROR, chatMediaError!!)
+            return
+        }
+        chatMediaError = null
+        val originalInput = chatInput
         chatInput = ""
+        chatAttachment = null
+        isChatSending = true
+
         viewModelScope.launch {
+            val ctx = getApplication<Application>()
             val api = TelegramApi(t)
+            var tempFile: File? = null
+
+            fun restoreOnFailure() {
+                if (chatInput.isBlank()) chatInput = originalInput
+                if (chatAttachment == null) attachment?.let { chatAttachment = it }
+            }
+
+            fun addSystemError(msg: String) {
+                addChatMessage(
+                    ChatMessage(
+                        id = newId(),
+                        chatId = chat,
+                        outgoing = false,
+                        sender = "Sistem",
+                        text = "⚠️ Gagal mengirim: $msg",
+                        time = System.currentTimeMillis()
+                    )
+                )
+            }
+
             try {
-                when (val res = withRateLimit { api.sendMessage(chat, text) }) {
-                    is TgResult.Ok -> {
-                        addChatMessage(
-                            ChatMessage(
-                                id = newId(),
-                                chatId = chat,
-                                outgoing = true,
-                                sender = "Saya",
-                                text = text,
-                                time = System.currentTimeMillis()
+                if (attachment == null) {
+                    when (val res = withRateLimit { api.sendMessage(chat, text) }) {
+                        is TgResult.Ok -> {
+                            addChatMessage(
+                                ChatMessage(
+                                    id = newId(),
+                                    chatId = chat,
+                                    outgoing = true,
+                                    sender = "Saya",
+                                    text = text,
+                                    time = System.currentTimeMillis()
+                                )
                             )
-                        )
+                        }
+                        is TgResult.Err -> {
+                            val msg = errorText(res)
+                            addLog(LogLevel.ERROR, "Gagal kirim pesan: $msg")
+                            addSystemError(msg)
+                            restoreOnFailure()
+                        }
                     }
-                    is TgResult.Err -> {
-                        val msg = errorText(res)
-                        addLog(LogLevel.ERROR, "Gagal kirim pesan: $msg")
-                        addChatMessage(
-                            ChatMessage(
-                                id = newId(),
-                                chatId = chat,
-                                outgoing = false,
-                                sender = "Sistem",
-                                text = "⚠️ Gagal mengirim: $msg",
-                                time = System.currentTimeMillis()
+                } else if (attachment.isVideo) {
+                    val video = try {
+                        withContext(Dispatchers.IO) { ImageUtils.prepareVideo(ctx, attachment) }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        val msg = e.message ?: "Video tidak bisa diproses."
+                        addLog(LogLevel.ERROR, "Gagal memproses video: $msg")
+                        addSystemError(msg)
+                        restoreOnFailure()
+                        null
+                    }
+                    if (video != null) {
+                        tempFile = video.file
+                        val caption = text.ifEmpty { null }
+                        when (val res = withRateLimit { api.sendVideo(chat, video, caption) }) {
+                            is TgResult.Ok -> {
+                                addLog(LogLevel.OK, "Video terkirim: ${video.fileName}")
+                                addChatMessage(
+                                    ChatMessage(
+                                        id = newId(),
+                                        chatId = chat,
+                                        outgoing = true,
+                                        sender = "Saya",
+                                        text = buildMediaPreview("🎬", video.fileName, caption),
+                                        time = System.currentTimeMillis(),
+                                        isImage = true
+                                    )
+                                )
+                            }
+                            is TgResult.Err -> {
+                                val msg = errorText(res)
+                                addLog(LogLevel.ERROR, "Gagal kirim video: $msg")
+                                addSystemError(msg)
+                                restoreOnFailure()
+                            }
+                        }
+                    }
+                } else {
+                    val photo = try {
+                        withContext(Dispatchers.IO) {
+                            ImageUtils.preparePhoto(
+                                ctx,
+                                PickedImage(attachment.uri, attachment.name, attachment.mime)
                             )
-                        )
-                        if (chatInput.isBlank()) chatInput = text
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        val msg = e.message ?: "Gambar tidak bisa diproses."
+                        addLog(LogLevel.ERROR, "Gagal memproses gambar: $msg")
+                        addSystemError(msg)
+                        restoreOnFailure()
+                        null
+                    }
+                    if (photo != null) {
+                        val caption = text.ifEmpty { null }
+                        when (val res = withRateLimit { api.sendPhoto(chat, photo, caption) }) {
+                            is TgResult.Ok -> {
+                                addLog(LogLevel.OK, "Foto terkirim: ${photo.fileName}")
+                                addChatMessage(
+                                    ChatMessage(
+                                        id = newId(),
+                                        chatId = chat,
+                                        outgoing = true,
+                                        sender = "Saya",
+                                        text = buildMediaPreview("🖼", photo.fileName, caption),
+                                        time = System.currentTimeMillis(),
+                                        isImage = true
+                                    )
+                                )
+                            }
+                            is TgResult.Err -> {
+                                val msg = errorText(res)
+                                addLog(LogLevel.ERROR, "Gagal kirim foto: $msg")
+                                addSystemError(msg)
+                                restoreOnFailure()
+                            }
+                        }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message ?: e.javaClass.simpleName
+                addLog(LogLevel.ERROR, "Gagal mengirim ke chat: $msg")
+                addSystemError(msg)
+                restoreOnFailure()
             } finally {
+                tempFile?.delete()
                 api.close()
+                isChatSending = false
             }
         }
     }
 
+    private fun buildMediaPreview(icon: String, fileName: String, caption: String?): String =
+        if (caption.isNullOrBlank()) "$icon $fileName" else "$icon $fileName — ${caption.take(80)}"
+
     fun clearChatHistory() {
         chatMessages.clear()
         prefs.edit().remove(KEY_CHAT_HISTORY).apply()
+        addLog(LogLevel.INFO, "Riwayat chat dihapus.")
     }
 
     // ------------------------------------------------------------- Internal
@@ -854,6 +1011,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             d.contains("CHAT_WRITE_FORBIDDEN", ignoreCase = true) ->
                 "Bot tidak diizinkan mengirim pesan di chat tersebut."
             d.contains("message is too long", ignoreCase = true) -> "Pesan terlalu panjang."
+            d.contains("file is too big", ignoreCase = true) ||
+                d.contains("request entity too large", ignoreCase = true) ||
+                d.contains("video is too large", ignoreCase = true) ||
+                d.contains("photo is too large", ignoreCase = true) ->
+                "File terlalu besar untuk diunggah ke Telegram (foto maks 10 MB, video maks 50 MB)."
             d.contains("wrong file identifier", ignoreCase = true) ||
                 d.contains("IMAGE_PROCESS_FAILED", ignoreCase = true) ->
                 "Telegram menolak file gambar tersebut. Coba gambar lain (JPG/PNG)."
@@ -933,6 +1095,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val API_CAPTION_MAX = 1024
         private const val MAX_HISTORY = 200
         private const val MAX_LOGS = 250
+        private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp", "3g2")
 
         private const val KEY_TOKEN = "token"
         private const val KEY_CHAT_ID = "chat_id"

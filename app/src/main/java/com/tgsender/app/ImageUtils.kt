@@ -6,12 +6,16 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.Locale
 
 object ImageUtils {
     /** Batas aman di bawah limit 10 MB milik Telegram sendPhoto. */
     private const val MAX_PHOTO_BYTES = 9 * 1024 * 1024
     private const val MAX_DIMENSION = 2560
+
+    /** Batas unggah video Bot API Telegram. */
+    const val MAX_VIDEO_BYTES = 50L * 1024L * 1024L
 
     fun queryName(context: Context, uri: Uri): String {
         var name = "foto.jpg"
@@ -50,7 +54,29 @@ object ImageUtils {
     private fun guessMime(name: String): String = when {
         name.endsWith(".png", ignoreCase = true) -> "image/png"
         name.endsWith(".webp", ignoreCase = true) -> "image/webp"
+        name.endsWith(".mp4", ignoreCase = true) || name.endsWith(".m4v", ignoreCase = true) -> "video/mp4"
+        name.endsWith(".mov", ignoreCase = true) -> "video/quicktime"
+        name.endsWith(".webm", ignoreCase = true) -> "video/webm"
+        name.endsWith(".mkv", ignoreCase = true) -> "video/x-matroska"
+        name.endsWith(".3gp", ignoreCase = true) -> "video/3gpp"
         else -> "image/jpeg"
+    }
+
+    /** Ukuran file dari content resolver (null bila tidak tersedia). */
+    fun querySize(context: Context, uri: Uri): Long? {
+        try {
+            context.contentResolver.query(
+                uri, arrayOf(OpenableColumns.SIZE), null, null, null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !cursor.isNull(idx)) return cursor.getLong(idx)
+                }
+            }
+        } catch (_: Exception) {
+            // abaikan
+        }
+        return null
     }
 
     private fun baseName(name: String): String =
@@ -100,6 +126,50 @@ object ImageUtils {
     fun prepareJpeg(context: Context, image: PickedImage): ByteArray {
         val raw = readBytes(context, image)
         return encodeJpeg(raw, image.name)
+    }
+
+    /**
+     * Menyalin video dari content URI ke file cache agar bisa diunggah streaming
+     * oleh OkHttp tanpa memuat seluruh video ke RAM. Batas 50 MB (limit Bot API).
+     */
+    fun prepareVideo(context: Context, attachment: ChatAttachment): PreparedVideo {
+        val mime = if (attachment.mime.startsWith("video/")) attachment.mime else guessMime(attachment.name)
+        val ext = when {
+            mime.contains("webm") -> "webm"
+            mime.contains("quicktime") || mime.contains("mov") -> "mov"
+            mime.contains("3gpp") -> "3gp"
+            mime.contains("matroska") -> "mkv"
+            else -> "mp4"
+        }
+        val base = baseName(attachment.name)
+            .take(40)
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .ifBlank { "video" }
+        val outFile = File(context.cacheDir, "chat_video_${System.currentTimeMillis()}_$base.$ext")
+        var total = 0L
+        try {
+            val input = context.contentResolver.openInputStream(attachment.uri)
+                ?: throw IllegalStateException("Video \"${attachment.name}\" tidak bisa dibaca.")
+            input.use { ins ->
+                outFile.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_VIDEO_BYTES) {
+                            throw IllegalStateException("Video terlalu besar (maks 50 MB).")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            if (total <= 0L) throw IllegalStateException("Video \"${attachment.name}\" kosong.")
+        } catch (e: Exception) {
+            outFile.delete()
+            throw e
+        }
+        return PreparedVideo(outFile, "$base.$ext", if (mime.startsWith("video/")) mime else "video/mp4")
     }
 
     private fun encodeJpeg(raw: ByteArray, name: String): ByteArray {

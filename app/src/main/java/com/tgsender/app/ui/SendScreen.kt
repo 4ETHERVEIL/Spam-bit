@@ -350,7 +350,7 @@ internal fun LogCard(vm: MainViewModel) {
                 )
                 TextButton(
                     onClick = vm::clearLogs,
-                    enabled = !vm.isSending && vm.logs.isNotEmpty()
+                    enabled = !vm.isSending && !vm.isApiSending && vm.logs.isNotEmpty()
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteSweep,

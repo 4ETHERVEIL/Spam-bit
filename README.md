@@ -15,7 +15,7 @@ Aplikasi Android native (**Kotlin + Jetpack Compose**) untuk mengirim pesan teks
   - URL endpoint, brand, VIP key, dan HWID (dua terakhir opsional) bisa diubah di tab **Pengaturan**. Respons dianggap sukses bila JSON memuat `"status": true`; pesan error worker (mis. `Invalid upload key`, `chat not found`, `bot is not a member`) ditampilkan di log.
 - **Anti rate-limit**: bila Telegram/API membalas `429 Too Many Requests`, aplikasi otomatis menunggu sesuai `retry_after` lalu mencoba lagi.
 - **Konversi gambar otomatis**: gambar besar (> 9 MB) atau format selain JPG/PNG/WebP (mis. HEIC) dikonversi ke JPEG agar diterima Telegram; mode API selalu mengirim JPEG.
-- **Layar Chat**: gelembung pesan keluar & masuk, penerimaan balasan via long polling `getUpdates` (bisa dinyalakan/dimatikan), riwayat 200 pesan terakhir tersimpan lokal.
+- **Layar Chat**: gelembung pesan keluar & masuk, kirim teks, **kirim foto** (`sendPhoto`) dan **video** (`sendVideo`, maks 50 MB, streaming dari cache) dengan caption opsional, tombol **Hapus chat** (dengan konfirmasi) untuk membersihkan riwayat lokal, penerimaan balasan via long polling `getUpdates` (bisa dinyalakan/dimatikan), riwayat 200 pesan terakhir tersimpan lokal.
 - **Tema terang/gelap** mengikuti sistem.
 
 ## Peringatan penting
@@ -40,7 +40,7 @@ tg-sender/
 │       │   ├── MxpToken.kt           # Decode brand token MXP tertanam (XOR key VK5ALT! saat runtime)
 │       │   ├── ImageUtils.kt         # Kompresi/konversi gambar (termasuk JPEG untuk API)
 │       │   ├── Models.kt             # Model data & format waktu
-│       │   └── ui/                   # Theme, SendScreen, ApiScreen, ChatScreen, SettingsScreen
+│       │   └── ui/                   # Theme, SendScreen, ApiScreen, ChatScreen (teks/foto/video), SettingsScreen
 │       └── res/                      # Tema XML, ikon adaptif, string
 ├── build.gradle.kts
 ├── settings.gradle.kts
@@ -99,12 +99,14 @@ tg-sender/
 5. Buka tab **Chat**:
    - Aktifkan sakelar **Terima pesan** untuk menerima balasan via `getUpdates` (long polling). Polling otomatis berhenti saat aplikasi di background dan lanjut lagi saat dibuka.
    - Tulis pesan di kolom bawah untuk mengirim pesan tunggal. Pesan yang dikirim dari tab Kirim juga tampil di riwayat chat.
+   - Tekan tombol **lampiran (ikon klip)** untuk memilih **foto atau video** dari galeri. Pratinjau lampiran muncul di atas kolom pesan; tulis caption (opsional, maks 1024 karakter) lalu tekan **Kirim**. Foto otomatis dikonversi/dikompres bila perlu; video dikirim streaming dari file cache dengan batas 50 MB.
+   - Tekan **Hapus chat** (di bawah status Terima pesan) untuk menghapus seluruh riwayat chat di perangkat (dengan konfirmasi). Pesan di Telegram tidak ikut terhapus.
 6. Buka tab **Pengaturan → Spam via API (MXP Feedback)**:
    - **URL Endpoint Feedback** sudah terisi default `https://mandau-xp.click/api/feedback.php` (boleh diubah, wajib diawali `https://`).
    - **Brand** default `valkyrie`; **VIP Key** dan **HWID** opsional (dikirim apa adanya sebagai `vip_key` dan `hwid`).
    - **Brand token** sudah tertanam dan di-decode otomatis saat runtime — tidak ada kolom Upload Key.
    - Buka tab **API**:
-     - Tulis **Caption (HTML)**, mis. `<b>Judul</b>` atau `<blockquote>Isi</blockquote>` (maks 1024 karakter).
+     - Tulis **Caption (HTML, opsional)**, mis. `<b>Judul</b>` atau `<blockquote>Isi</blockquote>` (maks 1024 karakter).
      - Tekan **Pilih** untuk memilih gambar (wajib minimal 1; otomatis dikonversi ke JPEG dan dikirim sebagai `base64_image`).
      - Atur **Jumlah kirim** & **Jeda (detik)**, lalu tekan **Kirim via API**. Setiap putaran mengirim satu request berisi satu gambar + caption dengan field `base64_image`, `caption`, `vip_key`, `hwid`, `brand`, `brand_token`; error dari server menghentikan batch dan tampil di log.
 

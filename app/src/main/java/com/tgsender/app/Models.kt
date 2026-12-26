@@ -1,6 +1,7 @@
 package com.tgsender.app
 
 import android.net.Uri
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -16,6 +17,21 @@ data class PickedImage(
 /** Gambar siap unggah (sudah dikonversi/dikompres bila perlu). */
 class PreparedPhoto(
     val bytes: ByteArray,
+    val fileName: String,
+    val mimeType: String
+)
+
+/** Lampiran foto/video yang dipilih di tab Chat. */
+data class ChatAttachment(
+    val uri: Uri,
+    val name: String,
+    val mime: String,
+    val isVideo: Boolean
+)
+
+/** Video siap unggah; byte disimpan di file cache agar tidak memenuhi RAM. */
+class PreparedVideo(
+    val file: File,
     val fileName: String,
     val mimeType: String
 )

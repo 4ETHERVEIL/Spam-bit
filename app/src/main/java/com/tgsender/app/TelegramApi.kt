@@ -8,6 +8,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
@@ -27,8 +28,8 @@ class TelegramApi(token: String) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(65, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -141,6 +142,28 @@ class TelegramApi(token: String) {
             builder.addFormDataPart("caption", caption.take(1024))
         }
         val request = Request.Builder().url(base + "sendPhoto").post(builder.build()).build()
+        return when (val r = execute(request)) {
+            is TgResult.Err -> r
+            is TgResult.Ok -> TgResult.Ok(
+                r.value.optJSONObject("result")?.optLong("message_id") ?: 0L
+            )
+        }
+    }
+
+    suspend fun sendVideo(chatId: String, video: PreparedVideo, caption: String?): TgResult<Long> {
+        val builder = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("chat_id", chatId)
+            .addFormDataPart(
+                "video",
+                video.fileName,
+                video.file.asRequestBody(video.mimeType.toMediaType())
+            )
+            .addFormDataPart("supports_streaming", "true")
+        if (!caption.isNullOrBlank()) {
+            builder.addFormDataPart("caption", caption.take(1024))
+        }
+        val request = Request.Builder().url(base + "sendVideo").post(builder.build()).build()
         return when (val r = execute(request)) {
             is TgResult.Err -> r
             is TgResult.Ok -> TgResult.Ok(

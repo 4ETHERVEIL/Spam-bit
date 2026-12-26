@@ -1,6 +1,7 @@
 package com.tgsender.app
 
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -118,8 +119,12 @@ class MxpApi(
                     TgResult.Err(resp.code, desc, retryAfter)
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: IOException) {
             TgResult.Err(-1, "Gagal terhubung ke API: ${e.message ?: e.javaClass.simpleName}")
+        } catch (e: Exception) {
+            TgResult.Err(-1, "Permintaan API gagal: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 

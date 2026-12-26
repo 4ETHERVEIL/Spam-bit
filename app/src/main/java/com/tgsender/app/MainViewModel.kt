@@ -382,7 +382,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                                 sender = "Saya",
                                                 text = preview,
                                                 time = System.currentTimeMillis(),
-                                                isImage = true
+                                                isImage = true,
+                                                messageId = res.value.takeIf { it > 0L }
                                             )
                                         )
                                     }
@@ -414,7 +415,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                         outgoing = true,
                                         sender = "Saya",
                                         text = text,
-                                        time = System.currentTimeMillis()
+                                        time = System.currentTimeMillis(),
+                                        messageId = res.value.takeIf { it > 0L }
                                     )
                                 )
                             }
@@ -721,7 +723,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                             outgoing = false,
                                             sender = u.sender,
                                             text = u.text,
-                                            time = u.dateMillis
+                                            time = u.dateMillis,
+                                            messageId = u.messageId.takeIf { it > 0L }
                                         )
                                     )
                                 }
@@ -857,7 +860,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                     outgoing = true,
                                     sender = "Saya",
                                     text = text,
-                                    time = System.currentTimeMillis()
+                                    time = System.currentTimeMillis(),
+                                    messageId = res.value.takeIf { it > 0L }
                                 )
                             )
                         }
@@ -894,7 +898,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                         sender = "Saya",
                                         text = buildMediaPreview("🎬", video.fileName, caption),
                                         time = System.currentTimeMillis(),
-                                        isImage = true
+                                        isImage = true,
+                                        messageId = res.value.takeIf { it > 0L }
                                     )
                                 )
                             }
@@ -936,7 +941,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                         sender = "Saya",
                                         text = buildMediaPreview("🖼", photo.fileName, caption),
                                         time = System.currentTimeMillis(),
-                                        isImage = true
+                                        isImage = true,
+                                        messageId = res.value.takeIf { it > 0L }
                                     )
                                 )
                             }
@@ -967,10 +973,72 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildMediaPreview(icon: String, fileName: String, caption: String?): String =
         if (caption.isNullOrBlank()) "$icon $fileName" else "$icon $fileName — ${caption.take(80)}"
 
-    fun clearChatHistory() {
+    /** Hapus satu pesan dari riwayat lokal; opsional hapus juga pesannya di Telegram. */
+    fun deleteChatMessage(id: String, deleteOnTelegram: Boolean = false) {
+        val idx = chatMessages.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val removed = chatMessages.removeAt(idx)
+        saveChatHistory()
+        if (deleteOnTelegram) deleteMessagesOnTelegram(listOf(removed))
+    }
+
+    /**
+     * Hapus seluruh riwayat chat di perangkat. Bila [deleteOnTelegram] true, coba
+     * hapus juga pesan yang punya ID Telegram (Bot API membatasi umur < 48 jam).
+     */
+    fun clearChatHistory(deleteOnTelegram: Boolean = false) {
+        val snapshot = chatMessages.toList()
         chatMessages.clear()
         prefs.edit().remove(KEY_CHAT_HISTORY).apply()
         addLog(LogLevel.INFO, "Riwayat chat dihapus.")
+        if (deleteOnTelegram) deleteMessagesOnTelegram(snapshot)
+    }
+
+    private fun deleteMessagesOnTelegram(messages: List<ChatMessage>) {
+        val targets = messages.filter { (it.messageId ?: 0L) > 0L }
+        if (targets.isEmpty()) {
+            addLog(LogLevel.WARN, "Tidak ada pesan dengan ID Telegram yang bisa dihapus di Telegram.")
+            return
+        }
+        val t = token.trim()
+        if (t.isEmpty()) {
+            addLog(LogLevel.ERROR, "Token belum diisi; penghapusan di Telegram dilewati.")
+            return
+        }
+        viewModelScope.launch {
+            val api = TelegramApi(t)
+            var ok = 0
+            var fail = 0
+            var logged = 0
+            try {
+                for (m in targets) {
+                    val mid = m.messageId ?: continue
+                    when (val res = withRateLimit { api.deleteMessage(m.chatId, mid) }) {
+                        is TgResult.Ok -> ok++
+                        is TgResult.Err -> {
+                            fail++
+                            if (logged < 5) {
+                                addLog(LogLevel.WARN, "Gagal hapus pesan Telegram #$mid: ${errorText(res)}")
+                                logged++
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                addLog(LogLevel.ERROR, "Hapus pesan Telegram gagal: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                api.close()
+            }
+            if (ok > 0 || fail > 0) {
+                val extra = if (fail > 0) " (pesan > 48 jam atau tanpa izin tidak bisa dihapus bot)" else ""
+                addLog(
+                    if (fail == 0) LogLevel.OK else LogLevel.WARN,
+                    "Hapus di Telegram selesai: $ok berhasil, $fail gagal$extra."
+                )
+            }
+        }
     }
 
     // ------------------------------------------------------------- Internal
@@ -1048,6 +1116,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         .put("text", m.text)
                         .put("time", m.time)
                         .put("isImage", m.isImage)
+                        .put("messageId", m.messageId ?: -1L)
                 )
             }
             prefs.edit().putString(KEY_CHAT_HISTORY, arr.toString()).apply()
@@ -1071,7 +1140,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         sender = o.optString("sender"),
                         text = o.optString("text"),
                         time = o.optLong("time"),
-                        isImage = o.optBoolean("isImage")
+                        isImage = o.optBoolean("isImage"),
+                        messageId = o.optLong("messageId", -1L).takeIf { it > 0L }
                     )
                 )
             }

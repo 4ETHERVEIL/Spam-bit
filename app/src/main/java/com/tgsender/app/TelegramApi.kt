@@ -173,6 +173,23 @@ class TelegramApi(token: String) {
     }
 
     /**
+     * Hapus pesan di Telegram. Bot API hanya mengizinkan pesan berumur < 48 jam
+     * dan bot harus punya akses ke chat tersebut (di chat pribadi: pesan keluar
+     * dan pesan masuk).
+     */
+    suspend fun deleteMessage(chatId: String, messageId: Long): TgResult<Boolean> {
+        val form = FormBody.Builder()
+            .add("chat_id", chatId)
+            .add("message_id", messageId.toString())
+            .build()
+        val request = Request.Builder().url(base + "deleteMessage").post(form).build()
+        return when (val r = execute(request)) {
+            is TgResult.Err -> r
+            is TgResult.Ok -> TgResult.Ok(r.value.optBoolean("result", true))
+        }
+    }
+
+    /**
      * Long polling getUpdates. [timeoutSec] = 0 untuk mengambil update yang tersedia segera.
      */
     suspend fun getUpdates(offset: Long, timeoutSec: Int = 20): TgResult<List<TgIncoming>> {
@@ -261,7 +278,8 @@ class TelegramApi(token: String) {
                     chatId = chatId.toString(),
                     sender = sender,
                     text = extractText(msg),
-                    dateMillis = dateSec * 1000L
+                    dateMillis = dateSec * 1000L,
+                    messageId = msg.optLong("message_id", 0L)
                 )
             )
         }

@@ -48,7 +48,8 @@ data class TgIncoming(
     val chatId: String,
     val sender: String,
     val text: String,
-    val dateMillis: Long
+    val dateMillis: Long,
+    val messageId: Long = 0L
 )
 
 sealed class TgResult<out T> {
@@ -76,7 +77,8 @@ data class ChatMessage(
     val sender: String,
     val text: String,
     val time: Long,
-    val isImage: Boolean = false
+    val isImage: Boolean = false,
+    val messageId: Long? = null
 )
 
 object Format {

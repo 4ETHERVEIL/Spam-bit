@@ -2,6 +2,9 @@ package com.tgsender.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
@@ -74,21 +78,50 @@ fun ChatScreen(vm: MainViewModel) {
         if (uri != null) vm.attachChatMedia(uri)
     }
     var showClearDialog by rememberSaveable { mutableStateOf(false) }
+    var clearOnTelegram by rememberSaveable { mutableStateOf(false) }
+    var deleteTargetId by rememberSaveable { mutableStateOf("") }
+    var deleteTargetOnTelegram by rememberSaveable { mutableStateOf(false) }
+    val deletableCount = vm.chatMessages.count { (it.messageId ?: 0L) > 0L }
 
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
             title = { Text("Hapus semua chat?") },
             text = {
-                Text(
-                    "Riwayat ${vm.chatMessages.size} pesan di perangkat ini akan dihapus. " +
-                        "Pesan di Telegram tidak ikut terhapus."
-                )
+                Column {
+                    Text(
+                        "Riwayat ${vm.chatMessages.size} pesan di perangkat ini akan dihapus."
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = deletableCount > 0) {
+                                clearOnTelegram = !clearOnTelegram
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = clearOnTelegram && deletableCount > 0,
+                            onCheckedChange = { clearOnTelegram = it },
+                            enabled = deletableCount > 0
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (deletableCount > 0) {
+                                "Hapus juga di Telegram ($deletableCount pesan, hanya yang < 48 jam)"
+                            } else {
+                                "Hapus juga di Telegram (tidak ada pesan dengan ID Telegram)"
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        vm.clearChatHistory()
+                        vm.clearChatHistory(deleteOnTelegram = clearOnTelegram && deletableCount > 0)
                         showClearDialog = false
                     }
                 ) {
@@ -97,6 +130,72 @@ fun ChatScreen(vm: MainViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
+                    Text("Batal")
+                }
+            }
+        )
+    }
+
+    val deleteTarget = if (deleteTargetId.isEmpty()) null else vm.chatMessages.firstOrNull { it.id == deleteTargetId }
+    if (deleteTarget != null) {
+        val canDeleteOnTelegram = (deleteTarget.messageId ?: 0L) > 0L
+        AlertDialog(
+            onDismissRequest = {
+                deleteTargetId = ""
+                deleteTargetOnTelegram = false
+            },
+            title = { Text("Hapus pesan ini?") },
+            text = {
+                Column {
+                    Text(
+                        text = deleteTarget.text.take(160),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("Pesan akan dihapus dari riwayat di perangkat ini.")
+                    if (canDeleteOnTelegram) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { deleteTargetOnTelegram = !deleteTargetOnTelegram },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = deleteTargetOnTelegram,
+                                onCheckedChange = { deleteTargetOnTelegram = it }
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Hapus juga di Telegram (maks 48 jam terakhir)",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        vm.deleteChatMessage(
+                            id = deleteTarget.id,
+                            deleteOnTelegram = deleteTargetOnTelegram && canDeleteOnTelegram
+                        )
+                        deleteTargetId = ""
+                        deleteTargetOnTelegram = false
+                    }
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        deleteTargetId = ""
+                        deleteTargetOnTelegram = false
+                    }
+                ) {
                     Text("Batal")
                 }
             }
@@ -144,20 +243,34 @@ fun ChatScreen(vm: MainViewModel) {
                         onCheckedChange = vm::togglePolling
                     )
                 }
-                if (vm.chatMessages.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (vm.chatMessages.isEmpty()) {
+                            "Belum ada riwayat chat"
+                        } else {
+                            "Tekan lama pesan untuk menghapus satu pesan"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            clearOnTelegram = false
+                            showClearDialog = true
+                        },
+                        enabled = vm.chatMessages.isNotEmpty()
                     ) {
-                        TextButton(onClick = { showClearDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteSweep,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Hapus chat")
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteSweep,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Hapus chat")
                     }
                 }
             }
@@ -204,7 +317,13 @@ fun ChatScreen(vm: MainViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(items = vm.chatMessages, key = { it.id }) { message ->
-                    ChatBubble(message)
+                    ChatBubble(
+                        message = message,
+                        onLongClick = {
+                            deleteTargetOnTelegram = false
+                            deleteTargetId = message.id
+                        }
+                    )
                 }
             }
         }
@@ -358,8 +477,9 @@ fun ChatScreen(vm: MainViewModel) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatBubble(message: ChatMessage) {
+private fun ChatBubble(message: ChatMessage, onLongClick: () -> Unit) {
     val isSystem = message.sender == "Sistem"
     val bubbleColor = when {
         isSystem -> MaterialTheme.colorScheme.errorContainer
@@ -389,7 +509,12 @@ private fun ChatBubble(message: ChatMessage) {
         Surface(
             shape = shape,
             color = bubbleColor,
-            modifier = Modifier.widthIn(max = 300.dp)
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongClick
+                )
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 if (!message.outgoing) {

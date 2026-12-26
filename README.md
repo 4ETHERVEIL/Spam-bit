@@ -15,7 +15,7 @@ Aplikasi Android native (**Kotlin + Jetpack Compose**) untuk mengirim pesan teks
   - URL endpoint, brand, VIP key, dan HWID (dua terakhir opsional) bisa diubah di tab **Pengaturan**. Respons dianggap sukses bila JSON memuat `"status": true`; pesan error worker (mis. `Invalid upload key`, `chat not found`, `bot is not a member`) ditampilkan di log.
 - **Anti rate-limit**: bila Telegram/API membalas `429 Too Many Requests`, aplikasi otomatis menunggu sesuai `retry_after` lalu mencoba lagi.
 - **Konversi gambar otomatis**: gambar besar (> 9 MB) atau format selain JPG/PNG/WebP (mis. HEIC) dikonversi ke JPEG agar diterima Telegram; mode API selalu mengirim JPEG.
-- **Layar Chat**: gelembung pesan keluar & masuk, kirim teks, **kirim foto** (`sendPhoto`) dan **video** (`sendVideo`, maks 50 MB, streaming dari cache) dengan caption opsional, tombol **Hapus chat** (dengan konfirmasi) untuk membersihkan riwayat lokal, penerimaan balasan via long polling `getUpdates` (bisa dinyalakan/dimatikan), riwayat 200 pesan terakhir tersimpan lokal.
+- **Layar Chat**: gelembung pesan keluar & masuk, kirim teks, **kirim foto** (`sendPhoto`) dan **video** (`sendVideo`, maks 50 MB, streaming dari cache) dengan caption opsional, tombol **Hapus chat** (selalu terlihat, dengan konfirmasi) untuk membersihkan riwayat lokal, **tekan lama gelembung** untuk menghapus satu pesan, opsi **Hapus juga di Telegram** (`deleteMessage`, hanya pesan < 48 jam) untuk hapus semua atau per pesan, penerimaan balasan via long polling `getUpdates` (bisa dinyalakan/dimatikan), riwayat 200 pesan terakhir tersimpan lokal.
 - **Tema terang/gelap** mengikuti sistem.
 
 ## Peringatan penting
@@ -100,7 +100,8 @@ tg-sender/
    - Aktifkan sakelar **Terima pesan** untuk menerima balasan via `getUpdates` (long polling). Polling otomatis berhenti saat aplikasi di background dan lanjut lagi saat dibuka.
    - Tulis pesan di kolom bawah untuk mengirim pesan tunggal. Pesan yang dikirim dari tab Kirim juga tampil di riwayat chat.
    - Tekan tombol **lampiran (ikon klip)** untuk memilih **foto atau video** dari galeri. Pratinjau lampiran muncul di atas kolom pesan; tulis caption (opsional, maks 1024 karakter) lalu tekan **Kirim**. Foto otomatis dikonversi/dikompres bila perlu; video dikirim streaming dari file cache dengan batas 50 MB.
-   - Tekan **Hapus chat** (di bawah status Terima pesan) untuk menghapus seluruh riwayat chat di perangkat (dengan konfirmasi). Pesan di Telegram tidak ikut terhapus.
+   - Tekan **Hapus chat** (di bawah status Terima pesan; selalu terlihat) untuk menghapus seluruh riwayat chat di perangkat (dengan konfirmasi). Centang **Hapus juga di Telegram** bila pesan di Telegram (yang berumur < 48 jam) juga ingin dihapus lewat `deleteMessage`.
+   - **Tekan lama** sebuah gelembung pesan untuk menghapus pesan tersebut saja; tersedia juga opsi **Hapus juga di Telegram** bila pesan punya ID Telegram.
 6. Buka tab **Pengaturan → Spam via API (MXP Feedback)**:
    - **URL Endpoint Feedback** sudah terisi default `https://mandau-xp.click/api/feedback.php` (boleh diubah, wajib diawali `https://`).
    - **Brand** default `valkyrie`; **VIP Key** dan **HWID** opsional (dikirim apa adanya sebagai `vip_key` dan `hwid`).
